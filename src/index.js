@@ -227,6 +227,14 @@ function build402(reqUrl, spec, cfg, feePayer, errorReason = "Payment Required")
     error: errorReason,
     resource: { url: reqUrl, description: spec.description, mimeType: "application/json" },
     accepts: [reqV2],
+    extensions: {
+      bazaar: {
+        name: spec.name || "mcp-audit-x402",
+        description: spec.description,
+        inputSchema: spec.inputSchema || { type: "object", properties: {} },
+        outputSchema: spec.outputSchema || { type: "object" },
+      },
+    },
   };
   return jsonResp(body, 402, {
     "PAYMENT-REQUIRED": toB64Json(body),
@@ -416,7 +424,22 @@ export function createWorkerHandler(customFetch) {
         return runWithX402(
           request,
           env,
-          { amount: "10000", description: "Static MCP security & token tax audit ($0.01 USDC)" },
+          {
+            name: "MCP Security & Token Budget Scanner",
+            amount: "10000",
+            description: "Static MCP security, secret-leak, tool-poisoning, and context token-tax audit ($0.01 USDC).",
+            inputSchema: {
+              type: "object",
+              properties: {
+                mcpServers: { type: "object", description: "Map of MCP server configs" },
+                tools: { type: "array", description: "Optional MCP tool schemas for poisoning check" },
+              },
+            },
+            outputSchema: {
+              type: "object",
+              properties: { score: { type: "number" }, grade: { type: "string" }, findings: { type: "array" }, estimatedTokenTax: { type: "number" } },
+            },
+          },
           fetcher,
           async () => {
             let parsed;
@@ -437,7 +460,23 @@ export function createWorkerHandler(customFetch) {
         return runWithX402(
           request,
           env,
-          { amount: "5000", description: "Live normalized open-source bounty feed ($0.005 USDC)" },
+          {
+            name: "Open-Source Micro-Bounty Feed",
+            amount: "5000",
+            description: "Filtered live open-source cash bounty feed normalized to USD ($0.005 USDC).",
+            inputSchema: {
+              type: "object",
+              properties: {
+                min_usd: { type: "number", description: "Minimum reward in USD" },
+                max_usd: { type: "number", description: "Maximum reward in USD" },
+                limit: { type: "integer", description: "Max items (1-50)" },
+              },
+            },
+            outputSchema: {
+              type: "object",
+              properties: { count: { type: "integer" }, items: { type: "array" } },
+            },
+          },
           fetcher,
           async () => {
             const data = await fetchLiveBounties(urlObj, fetcher);

@@ -41,6 +41,8 @@ test("POST /v1/scan without payment header returns 402 with valid PAYMENT-REQUIR
   assert.equal(decoded.x402Version, 2);
   assert.equal(decoded.accepts[0].amount, "10000");
   assert.equal(decoded.accepts[0].payTo, "EHR6HwV9ePXUGD3vF6YtVhh1c4ErUSZw3iouL3h4x1Xg");
+  assert.equal(decoded.extensions.bazaar.name, "MCP Security & Token Budget Scanner");
+  assert.ok(decoded.extensions.bazaar.inputSchema);
 });
 
 test("POST /v1/scan rejects invalid payment and verifies+settles valid payment", async () => {
