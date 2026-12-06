@@ -1,0 +1,10 @@
+name = "mcp-audit-x402"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+FACILITATOR_URL = "https://facilitator.payai.network"
+PAY_TO_WALLET = "EHR6HwV9ePXUGD3vF6YtVhh1c4ErUSZw3iouL3h4x1Xg"
+USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+SOLANA_NETWORK = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+DEFAULT_FEE_PAYER = "CjNFTjvBhbJJd2B5ePPMHRLx1ELZpa8dwQgGL727eKww"

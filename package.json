@@ -1,0 +1,12 @@
+{
+  "name": "mcp-audit-x402",
+  "version": "1.0.0",
+  "description": "Zero-dependency Cloudflare Worker micro-API gated by x402 Solana USDC micropayments via PayAI facilitator.",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test test/worker.test.mjs"
+  },
+  "author": "ToanHangDev"
+}
