@@ -561,23 +561,38 @@ function buildRequirement(reqUrl, spec, cfg, feePayer, version = 2) {
 
 function build402(reqUrl, spec, cfg, feePayer, errorReason = "Payment Required") {
   const reqV2 = buildRequirement(reqUrl, spec, cfg, feePayer, 2);
+  const method = String(spec.method || "POST").toUpperCase();
+  const inSchema = spec.inputSchema || { type: "object", properties: {} };
+  const outSchema = spec.outputSchema || { type: "object" };
+  const exInput = spec.exampleInput || {};
+  const exOutput = spec.exampleOutput || { score: 100, grade: "A", findings: [] };
+  const inputInfo = method === "GET"
+    ? { type: "http", method: "GET", queryParams: exInput }
+    : { type: "http", method: "POST", bodyType: "json", body: exInput };
+  const inputProps = method === "GET"
+    ? { type: { type: "string", const: "http" }, method: { type: "string", enum: ["GET"] }, queryParams: inSchema }
+    : { type: { type: "string", const: "http" }, method: { type: "string", enum: ["POST"] }, bodyType: { type: "string", const: "json" }, body: inSchema };
+  const inputReq = method === "GET" ? ["type", "method"] : ["type", "method", "bodyType", "body"];
+  const bazaar = {
+    info: { input: inputInfo, output: { type: "json", example: exOutput } },
+    schema: {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      type: "object",
+      required: ["input"],
+      properties: {
+        input: { type: "object", required: inputReq, properties: inputProps },
+        output: { type: "object", properties: { type: { type: "string", const: "json" }, example: outSchema } },
+      },
+    },
+  };
   const body = {
     x402Version: 2,
     error: errorReason,
     resource: { url: reqUrl, description: spec.description, mimeType: "application/json" },
     accepts: [reqV2],
-    extensions: {
-      bazaar: {
-        name: spec.name || "mcp-audit-x402",
-        description: spec.description,
-        inputSchema: spec.inputSchema || { type: "object", properties: {} },
-        outputSchema: spec.outputSchema || { type: "object" },
-      },
-    },
+    extensions: { bazaar },
   };
-  return jsonResp(body, 402, {
-    "PAYMENT-REQUIRED": toB64Json(body),
-  });
+  return jsonResp(body, 402, { "PAYMENT-REQUIRED": toB64Json(body) });
 }
 
 async function callFacilitator(url, bodyObj, fetcher, timeoutMs = 12000) {
@@ -775,22 +790,22 @@ function buildOpenApiSpec(origin, network, asset, payTo) {
     openapi: "3.1.0",
     info: {
       title: "mcp-audit-x402",
-      version: "1.2.1",
+      version: "1.2.2",
       description: "Pay-per-request static security auditing & live funded bounty aggregator for AI agents gated by x402 Solana USDC.",
     },
     servers: [{ url: origin }],
     components: { securitySchemes: {} },
     paths: {
-      "/health": { get: { summary: "Service health and pricing metadata", responses: { "200": { description: "OK" } } } },
-      "/stats": { get: { summary: "Lightweight per-isolate x402 request counters", responses: { "200": { description: "OK" } } } },
-      "/v1/demo": { get: { summary: "Free deterministic MCP security scan demo", responses: { "200": { description: "OK" } } } },
+      "/health": { get: { summary: "Service health and pricing metadata", security: [], responses: { "200": { description: "OK", content: { "application/json": { schema: { type: "object" } } } } } } },
+      "/stats": { get: { summary: "Lightweight per-isolate x402 request counters", security: [], responses: { "200": { description: "OK", content: { "application/json": { schema: { type: "object" } } } } } } },
+      "/v1/demo": { get: { summary: "Free deterministic MCP security scan demo", security: [], responses: { "200": { description: "OK", content: { "application/json": { schema: { type: "object" } } } } } } },
       "/v1/scan": {
         post: {
           summary: "MCP config & tool schema security audit ($0.01 USDC)",
           "x-payment-info": paidMeta("0.01"),
           "x-solana-x402": solMeta("10000"),
           requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { mcpServers: { type: "object" }, tools: { type: "array" } } } } } },
-          responses: { "200": { description: "Security audit report" }, "402": resp402 },
+          responses: { "200": { description: "Security audit report", content: { "application/json": { schema: {"type": "object", "properties": {"target": {"type": "string"}, "score": {"type": "number"}, "grade": {"type": "string"}, "totalFindings": {"type": "integer"}, "estimatedTokenTax": {"type": "number"}, "findings": {"type": "array"}}} } } }, "402": resp402 },
         },
       },
       "/v1/audit-skill": {
@@ -799,7 +814,7 @@ function buildOpenApiSpec(origin, network, asset, payTo) {
           "x-payment-info": paidMeta("0.01"),
           "x-solana-x402": solMeta("10000"),
           requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["markdown"], properties: { markdown: { type: "string" }, filename: { type: "string" } } } } } },
-          responses: { "200": { description: "SKILL.md security audit report" }, "402": resp402 },
+          responses: { "200": { description: "SKILL.md security audit report", content: { "application/json": { schema: {"type": "object", "properties": {"target": {"type": "string"}, "score": {"type": "number"}, "grade": {"type": "string"}, "totalFindings": {"type": "integer"}, "lineCount": {"type": "integer"}, "findings": {"type": "array"}}} } } }, "402": resp402 },
         },
       },
       "/v1/audit-dockerfile": {
@@ -808,7 +823,7 @@ function buildOpenApiSpec(origin, network, asset, payTo) {
           "x-payment-info": paidMeta("0.01"),
           "x-solana-x402": solMeta("10000"),
           requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["dockerfile"], properties: { dockerfile: { type: "string" }, filename: { type: "string" } } } } } },
-          responses: { "200": { description: "Dockerfile security audit report" }, "402": resp402 },
+          responses: { "200": { description: "Dockerfile security audit report", content: { "application/json": { schema: {"type": "object", "properties": {"target": {"type": "string"}, "score": {"type": "number"}, "grade": {"type": "string"}, "totalFindings": {"type": "integer"}, "findings": {"type": "array"}}} } } }, "402": resp402 },
         },
       },
       "/v1/audit-github-actions": {
@@ -817,7 +832,7 @@ function buildOpenApiSpec(origin, network, asset, payTo) {
           "x-payment-info": paidMeta("0.01"),
           "x-solana-x402": solMeta("10000"),
           requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["yaml"], properties: { yaml: { type: "string" }, filename: { type: "string" } } } } } },
-          responses: { "200": { description: "Workflow security audit report" }, "402": resp402 },
+          responses: { "200": { description: "Workflow security audit report", content: { "application/json": { schema: {"type": "object", "properties": {"target": {"type": "string"}, "score": {"type": "number"}, "grade": {"type": "string"}, "totalFindings": {"type": "integer"}, "findings": {"type": "array"}, "disclaimer": {"type": "string"}}} } } }, "402": resp402 },
         },
       },
       "/v1/bounties": {
@@ -831,7 +846,7 @@ function buildOpenApiSpec(origin, network, asset, payTo) {
             { name: "limit", in: "query", schema: { type: "integer" } },
             { name: "source", in: "query", schema: { type: "string" } },
           ],
-          responses: { "200": { description: "Normalized live bounties list" }, "402": resp402 },
+          responses: { "200": { description: "Normalized live bounties list", content: { "application/json": { schema: {"type": "object", "properties": {"count": {"type": "integer"}, "sources": {"type": "array"}, "items": {"type": "array"}, "fetchedAt": {"type": "string"}}} } } }, "402": resp402 },
         },
       },
     },
@@ -871,7 +886,7 @@ export function createWorkerHandler(customFetch) {
         return jsonResp({
           ok: true,
           service: "mcp-audit-x402",
-          version: "1.2.1",
+          version: "1.2.2",
           network,
           asset,
           payTo,
@@ -888,7 +903,7 @@ export function createWorkerHandler(customFetch) {
       }
 
       if (request.method === "GET" && path === "/stats") {
-        return jsonResp({ ok: true, service: "mcp-audit-x402", version: "1.2.1", ...stats });
+        return jsonResp({ ok: true, service: "mcp-audit-x402", version: "1.2.2", ...stats });
       }
 
       if (request.method === "GET" && path === "/openapi.json") {
@@ -900,7 +915,7 @@ export function createWorkerHandler(customFetch) {
           version: 1,
           x402Version: 2,
           service: "mcp-audit-x402",
-          serviceVersion: "1.2.1",
+          serviceVersion: "1.2.2",
           openapi: `${urlObj.origin}/openapi.json`,
           network,
           asset,
@@ -945,7 +960,7 @@ export function createWorkerHandler(customFetch) {
         const routeSpecs = {
           "/v1/scan": {
             spec: {
-              name: "MCP Security & Token Budget Scanner",
+              name: "MCP Security & Token Budget Scanner", method: "POST", exampleInput: {"mcpServers": {"filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@1.0.0", "./workspace"]}}}, exampleOutput: {"target": "api:scan", "score": 100, "grade": "A", "totalFindings": 0, "estimatedTokenTax": 350, "findings": []},
               amount: "10000",
               description: "Static MCP security, secret-leak, tool-poisoning, and context token-tax audit ($0.01 USDC).",
               inputSchema: { type: "object", properties: { mcpServers: { type: "object" }, tools: { type: "array" } } },
@@ -955,7 +970,7 @@ export function createWorkerHandler(customFetch) {
           },
           "/v1/audit-skill": {
             spec: {
-              name: "AI Agent SKILL.md Security Auditor",
+              name: "AI Agent SKILL.md Security Auditor", method: "POST", exampleInput: {"markdown": "# Safe Skill\nRun unit tests before opening a pull request.", "filename": "SKILL.md"}, exampleOutput: {"target": "SKILL.md", "score": 100, "grade": "A", "totalFindings": 0, "findings": []},
               amount: "10000",
               description: "Static prompt-injection, pipe-to-shell, credential-harvesting, and hidden-unicode audit for SKILL.md ($0.01 USDC).",
               inputSchema: { type: "object", required: ["markdown"], properties: { markdown: { type: "string" }, filename: { type: "string" } } },
@@ -969,7 +984,7 @@ export function createWorkerHandler(customFetch) {
           },
           "/v1/audit-dockerfile": {
             spec: {
-              name: "Dockerfile Security & Bloat Auditor",
+              name: "Dockerfile Security & Bloat Auditor", method: "POST", exampleInput: {"dockerfile": "FROM node:22-alpine\nUSER node\nWORKDIR /app", "filename": "Dockerfile"}, exampleOutput: {"target": "Dockerfile", "score": 100, "grade": "A", "totalFindings": 0, "findings": []},
               amount: "10000",
               description: "Static root-user, unpinned image, ENV secret, curl-pipe-sh, and layer-cache audit for Dockerfiles ($0.01 USDC).",
               inputSchema: { type: "object", required: ["dockerfile"], properties: { dockerfile: { type: "string" }, filename: { type: "string" } } },
@@ -983,7 +998,7 @@ export function createWorkerHandler(customFetch) {
           },
           "/v1/audit-github-actions": {
             spec: {
-              name: "GitHub Actions Workflow Security Auditor",
+              name: "GitHub Actions Workflow Security Auditor", method: "POST", exampleInput: {"yaml": "on: push\npermissions:\n  contents: read\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4", "filename": "ci.yml"}, exampleOutput: {"target": "ci.yml", "score": 100, "grade": "A", "totalFindings": 0, "findings": [], "disclaimer": "Defensive static heuristic check only."},
               amount: "10000",
               description: "Defensive static supply-chain, script-injection, and permission-scope audit for GitHub Actions YAML ($0.01 USDC).",
               inputSchema: { type: "object", required: ["yaml"], properties: { yaml: { type: "string" }, filename: { type: "string" } } },
@@ -1024,7 +1039,7 @@ export function createWorkerHandler(customFetch) {
           request,
           env,
           {
-            name: "Multi-Source Funded Micro-Bounty Feed",
+            name: "Multi-Source Funded Micro-Bounty Feed", method: "GET", exampleInput: {"min_usd": 5, "limit": 10}, exampleOutput: {"count": 1, "sources": ["superteam", "opire"], "items": [{"id": "opire:sample", "source": "opire", "title": "Fix TS parser", "amountUsd": 25, "escrowed": true}]},
             amount: "5000",
             description: "Multi-source live open-source & ecosystem funded bounty feed (Superteam + Opire) normalized to USD ($0.005 USDC).",
             inputSchema: {

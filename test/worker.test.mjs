@@ -36,7 +36,7 @@ test("GET /health, /stats, /openapi.json, /.well-known/x402, and /v1/demo return
   assert.equal(rHealth.status, 200);
   assert.ok(rHealth.headers.get("X-Request-Id"));
   const h = await rHealth.json();
-  assert.equal(h.version, "1.2.1");
+  assert.equal(h.version, "1.2.2");
   assert.equal(Object.keys(h.paidRoutes).length, 5);
   assert.ok(h.paidRoutes["POST /v1/audit-github-actions"]);
 
@@ -46,6 +46,8 @@ test("GET /health, /stats, /openapi.json, /.well-known/x402, and /v1/demo return
   assert.equal(oa.openapi, "3.1.0");
   assert.equal(oa.paths["/v1/audit-github-actions"].post["x-payment-info"].price.mode, "fixed");
   assert.equal(oa.paths["/v1/audit-github-actions"].post["x-payment-info"].price.amount, "0.01");
+  assert.deepEqual(oa.paths["/health"].get.security, []);
+  assert.equal(oa.paths["/v1/scan"].post.responses["200"].content["application/json"].schema.type, "object");
 
   const rWk = await worker.fetch(new Request("https://api.example/.well-known/x402"));
   const wk = await rWk.json();
@@ -113,6 +115,9 @@ test("POST /v1/audit-github-actions returns 402 unpaid and detects GHA flaws wit
   assert.equal(r402.status, 402);
   const decoded = JSON.parse(Buffer.from(r402.headers.get("PAYMENT-REQUIRED"), "base64").toString("utf8"));
   assert.equal(decoded.accepts[0].amount, "10000");
+  assert.equal(decoded.extensions.bazaar.info.input.bodyType, "json");
+  assert.equal(decoded.extensions.bazaar.info.output.type, "json");
+  assert.equal(decoded.extensions.bazaar.schema.$schema, "https://json-schema.org/draft/2020-12/schema");
 
   const badYaml = [
     "on: pull_request_target",
@@ -159,6 +164,9 @@ test("GET /v1/bounties merges Superteam + Opire when settled", async () => {
   const worker = createWorkerHandler(mockFacilitatorFetch());
   const r402 = await worker.fetch(new Request("https://api.example/v1/bounties"));
   assert.equal(r402.status, 402);
+  const b402 = JSON.parse(Buffer.from(r402.headers.get("PAYMENT-REQUIRED"), "base64").toString("utf8"));
+  assert.equal(b402.extensions.bazaar.info.input.method, "GET");
+  assert.ok(b402.extensions.bazaar.info.input.queryParams);
 
   const okSig = b64Json({ x402Version: 2, payload: { sig: "valid_sig" } });
   const rOk = await worker.fetch(new Request("https://api.example/v1/bounties", {
