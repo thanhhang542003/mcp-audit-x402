@@ -36,7 +36,7 @@ test("GET /health, /stats, /openapi.json, /.well-known/x402, and /v1/demo return
   assert.equal(rHealth.status, 200);
   assert.ok(rHealth.headers.get("X-Request-Id"));
   const h = await rHealth.json();
-  assert.equal(h.version, "1.2.0");
+  assert.equal(h.version, "1.2.1");
   assert.equal(Object.keys(h.paidRoutes).length, 5);
   assert.ok(h.paidRoutes["POST /v1/audit-github-actions"]);
 
@@ -44,11 +44,14 @@ test("GET /health, /stats, /openapi.json, /.well-known/x402, and /v1/demo return
   assert.equal(rOpen.status, 200);
   const oa = await rOpen.json();
   assert.equal(oa.openapi, "3.1.0");
-  assert.equal(oa.paths["/v1/audit-github-actions"].post["x-payment-info"].pricingMode, "fixed");
+  assert.equal(oa.paths["/v1/audit-github-actions"].post["x-payment-info"].price.mode, "fixed");
+  assert.equal(oa.paths["/v1/audit-github-actions"].post["x-payment-info"].price.amount, "0.01");
 
   const rWk = await worker.fetch(new Request("https://api.example/.well-known/x402"));
   const wk = await rWk.json();
+  assert.equal(wk.version, 1);
   assert.equal(wk.resources.length, 5);
+  assert.equal(typeof wk.resources[0], "string");
   assert.equal(wk.openapi, "https://api.example/openapi.json");
 
   const rDemo = await worker.fetch(new Request("https://api.example/v1/demo"));

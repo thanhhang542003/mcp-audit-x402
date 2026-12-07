@@ -753,15 +753,19 @@ async function fetchLiveBounties(urlObj, fetcher) {
 }
 
 function buildOpenApiSpec(origin, network, asset, payTo) {
-  const paidMeta = (priceStr, atomicAmount) => ({
+  const paidMeta = (priceAmountStr) => ({
     protocols: ["x402"],
-    pricingMode: "fixed",
-    price: priceStr,
-    amountAtomic: atomicAmount,
-    currency: "USDC",
+    price: {
+      mode: "fixed",
+      currency: "USD",
+      amount: String(priceAmountStr).replace(/^\$/, ""),
+    },
+  });
+  const solMeta = (atomicAmount) => ({
     network,
     asset,
     payTo,
+    amountAtomic: atomicAmount,
   });
   const resp402 = {
     description: "Payment Required (x402 v2 PAYMENT-REQUIRED header + extensions.bazaar)",
@@ -771,10 +775,11 @@ function buildOpenApiSpec(origin, network, asset, payTo) {
     openapi: "3.1.0",
     info: {
       title: "mcp-audit-x402",
-      version: "1.2.0",
+      version: "1.2.1",
       description: "Pay-per-request static security auditing & live funded bounty aggregator for AI agents gated by x402 Solana USDC.",
     },
     servers: [{ url: origin }],
+    components: { securitySchemes: {} },
     paths: {
       "/health": { get: { summary: "Service health and pricing metadata", responses: { "200": { description: "OK" } } } },
       "/stats": { get: { summary: "Lightweight per-isolate x402 request counters", responses: { "200": { description: "OK" } } } },
@@ -782,7 +787,8 @@ function buildOpenApiSpec(origin, network, asset, payTo) {
       "/v1/scan": {
         post: {
           summary: "MCP config & tool schema security audit ($0.01 USDC)",
-          "x-payment-info": paidMeta("$0.01", "10000"),
+          "x-payment-info": paidMeta("0.01"),
+          "x-solana-x402": solMeta("10000"),
           requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { mcpServers: { type: "object" }, tools: { type: "array" } } } } } },
           responses: { "200": { description: "Security audit report" }, "402": resp402 },
         },
@@ -790,7 +796,8 @@ function buildOpenApiSpec(origin, network, asset, payTo) {
       "/v1/audit-skill": {
         post: {
           summary: "AI Agent SKILL.md security auditor ($0.01 USDC)",
-          "x-payment-info": paidMeta("$0.01", "10000"),
+          "x-payment-info": paidMeta("0.01"),
+          "x-solana-x402": solMeta("10000"),
           requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["markdown"], properties: { markdown: { type: "string" }, filename: { type: "string" } } } } } },
           responses: { "200": { description: "SKILL.md security audit report" }, "402": resp402 },
         },
@@ -798,7 +805,8 @@ function buildOpenApiSpec(origin, network, asset, payTo) {
       "/v1/audit-dockerfile": {
         post: {
           summary: "Dockerfile security & bloat auditor ($0.01 USDC)",
-          "x-payment-info": paidMeta("$0.01", "10000"),
+          "x-payment-info": paidMeta("0.01"),
+          "x-solana-x402": solMeta("10000"),
           requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["dockerfile"], properties: { dockerfile: { type: "string" }, filename: { type: "string" } } } } } },
           responses: { "200": { description: "Dockerfile security audit report" }, "402": resp402 },
         },
@@ -806,7 +814,8 @@ function buildOpenApiSpec(origin, network, asset, payTo) {
       "/v1/audit-github-actions": {
         post: {
           summary: "GitHub Actions workflow static security auditor ($0.01 USDC)",
-          "x-payment-info": paidMeta("$0.01", "10000"),
+          "x-payment-info": paidMeta("0.01"),
+          "x-solana-x402": solMeta("10000"),
           requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["yaml"], properties: { yaml: { type: "string" }, filename: { type: "string" } } } } } },
           responses: { "200": { description: "Workflow security audit report" }, "402": resp402 },
         },
@@ -814,7 +823,8 @@ function buildOpenApiSpec(origin, network, asset, payTo) {
       "/v1/bounties": {
         get: {
           summary: "Multi-source live funded open-source bounty feed ($0.005 USDC)",
-          "x-payment-info": paidMeta("$0.005", "5000"),
+          "x-payment-info": paidMeta("0.005"),
+          "x-solana-x402": solMeta("5000"),
           parameters: [
             { name: "min_usd", in: "query", schema: { type: "number" } },
             { name: "max_usd", in: "query", schema: { type: "number" } },
@@ -861,7 +871,7 @@ export function createWorkerHandler(customFetch) {
         return jsonResp({
           ok: true,
           service: "mcp-audit-x402",
-          version: "1.2.0",
+          version: "1.2.1",
           network,
           asset,
           payTo,
@@ -878,7 +888,7 @@ export function createWorkerHandler(customFetch) {
       }
 
       if (request.method === "GET" && path === "/stats") {
-        return jsonResp({ ok: true, service: "mcp-audit-x402", version: "1.2.0", ...stats });
+        return jsonResp({ ok: true, service: "mcp-audit-x402", version: "1.2.1", ...stats });
       }
 
       if (request.method === "GET" && path === "/openapi.json") {
@@ -887,15 +897,23 @@ export function createWorkerHandler(customFetch) {
 
       if (request.method === "GET" && path === "/.well-known/x402") {
         return jsonResp({
+          version: 1,
           x402Version: 2,
           service: "mcp-audit-x402",
-          version: "1.2.0",
+          serviceVersion: "1.2.1",
           openapi: `${urlObj.origin}/openapi.json`,
           network,
           asset,
           payTo,
           facilitator,
           resources: [
+            `${urlObj.origin}/v1/scan`,
+            `${urlObj.origin}/v1/bounties`,
+            `${urlObj.origin}/v1/audit-skill`,
+            `${urlObj.origin}/v1/audit-dockerfile`,
+            `${urlObj.origin}/v1/audit-github-actions`,
+          ],
+          endpoints: [
             { method: "POST", path: "/v1/scan", scheme: "exact", amount: "10000", priceUsd: "0.01", description: "Static MCP security, secret leak, tool poisoning, and token budget audit." },
             { method: "GET", path: "/v1/bounties", scheme: "exact", amount: "5000", priceUsd: "0.005", description: "Multi-source live funded open-source & ecosystem bounty feed (Superteam + Opire)." },
             { method: "POST", path: "/v1/audit-skill", scheme: "exact", amount: "10000", priceUsd: "0.01", description: "Static security audit for SKILL.md and AI agent instruction files." },
