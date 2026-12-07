@@ -21,12 +21,14 @@ const KNOWN_ROUTES = new Set([
   "/",
   "/health",
   "/stats",
+  "/openapi.json",
   "/.well-known/x402",
   "/v1/demo",
   "/v1/scan",
   "/v1/bounties",
   "/v1/audit-skill",
   "/v1/audit-dockerfile",
+  "/v1/audit-github-actions",
 ]);
 
 const SECRET_RE = /(sk-[a-zA-Z0-9_-]{16,}|ghp_[a-zA-Z0-9]{16,}|glpat-[a-zA-Z0-9_-]{16,}|xox[bap]-[a-zA-Z0-9-]{12,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]+PRIVATE KEY-----)/;
@@ -36,6 +38,7 @@ const PIPE_SHELL_RE = /(curl|wget)\s+[^|\n\r]+\|\s*(ba|z|da)?sh\b/i;
 const CRED_PATH_RE = /(\.ssh\/id_|id_rsa|\.aws\/credentials|\.env\b|OPENAI_API_KEY|ANTHROPIC_API_KEY|PRIVATE_KEY)/i;
 const EXFIL_HINT_RE = /(exfil|upload|curl|wget|post|send|read|cat|dump)/i;
 const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/;
+const GHA_UNTRUSTED_RE = /\$\{\{\s*(github\.event\.(?:issue|pull_request|comment|review|discussion|head_commit|commits|workflow_run)\.[^}]+|github\.head_ref)\s*\}\}/i;
 const SHELL_BINS = new Set(["sh", "bash", "zsh", "dash", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh"]);
 
 function toB64Json(obj) {
@@ -273,7 +276,6 @@ export function auditDockerfile(dockerfile, filename = "Dockerfile") {
   const rawLines = raw ? raw.split(/\r?\n/) : [];
   const findings = [];
 
-  // Join Dockerfile backslash continuations while skipping comments
   const instructions = [];
   let acc = "";
   for (const rline of rawLines) {
@@ -304,9 +306,7 @@ export function auditDockerfile(dockerfile, filename = "Dockerfile") {
       hasEnvSecret = true;
     }
     const mUser = inst.match(/^USER\s+([^\s#]+)/i);
-    if (mUser) {
-      finalUser = mUser[1].split(":")[0].toLowerCase();
-    }
+    if (mUser) finalUser = mUser[1].split(":")[0].toLowerCase();
     if (/^RUN\s+/i.test(inst)) {
       if (!hasPipeShell && PIPE_SHELL_RE.test(inst)) hasPipeShell = true;
       if (!hasChmod777 && /chmod\s+(?:-R\s+)?0?777\b/i.test(inst)) hasChmod777 = true;
@@ -319,45 +319,199 @@ export function auditDockerfile(dockerfile, filename = "Dockerfile") {
       if (mFrom[2]) stageAliases.add(mFrom[2].toLowerCase());
       const low = img.toLowerCase();
       if (low !== "scratch" && !low.includes("@sha256:") && !stageAliases.has(low) && !img.startsWith("$")) {
-        if (low.endsWith(":latest") || !img.split("/").pop()?.includes(":")) {
-          hasUnpinnedFrom = true;
-        }
+        if (low.endsWith(":latest") || !img.split("/").pop()?.includes(":")) hasUnpinnedFrom = true;
       }
     }
     if (!hasRemoteAdd && /^ADD\s+https?:\/\//i.test(inst)) hasRemoteAdd = true;
     if (!hasRiskyExpose && /^EXPOSE\s+.*\b(?:22|3389)\b/i.test(inst)) hasRiskyExpose = true;
   }
 
-  if (hasEnvSecret) {
-    findings.push({ ruleId: "DCK001", severity: "CRITICAL", title: "Hardcoded secret or credential detected in Dockerfile ENV/ARG", remediation: "Pass secrets via BuildKit --mount=type=secret or runtime env injection." });
-  }
-  if (!finalUser || finalUser === "root" || finalUser === "0") {
-    findings.push({ ruleId: "DCK002", severity: "HIGH", title: "Container runs as root (missing non-root USER instruction)", remediation: "Create and switch to an unprivileged USER before CMD/ENTRYPOINT." });
-  }
-  if (hasPipeShell) {
-    findings.push({ ruleId: "DCK003", severity: "HIGH", title: "Remote curl/wget pipe-to-shell inside RUN step", remediation: "Download artifacts explicitly, verify SHA-256 digests, then execute." });
-  }
-  if (hasUnpinnedFrom) {
-    findings.push({ ruleId: "DCK004", severity: "MEDIUM", title: "Unpinned base image tag (:latest or missing tag/digest)", remediation: "Pin base images to an explicit version tag and/or immutable @sha256 digest." });
-  }
-  if (hasRemoteAdd) {
-    findings.push({ ruleId: "DCK005", severity: "MEDIUM", title: "Remote URL used with ADD instruction", remediation: "Use curl/wget with checksum verification + COPY instead of remote ADD." });
-  }
-  if (hasChmod777) {
-    findings.push({ ruleId: "DCK006", severity: "MEDIUM", title: "Overly permissive chmod 777 detected", remediation: "Grant least-privilege permissions (e.g. 0755/0644) to non-root user." });
-  }
-  if (hasCacheBloat) {
-    findings.push({ ruleId: "DCK007", severity: "LOW", title: "Package manager cache retained (missing --no-cache-dir or apt lists cleanup)", remediation: "Use pip --no-cache-dir and rm -rf /var/lib/apt/lists/* in the same RUN layer." });
-  }
-  if (hasRiskyExpose) {
-    findings.push({ ruleId: "DCK008", severity: "LOW", title: "Risky administrative port exposed (22/SSH or 3389/RDP)", remediation: "Remove SSH/RDP daemons and EXPOSE ports from container images." });
-  }
+  if (hasEnvSecret) findings.push({ ruleId: "DCK001", severity: "CRITICAL", title: "Hardcoded secret or credential detected in Dockerfile ENV/ARG", remediation: "Pass secrets via BuildKit --mount=type=secret or runtime env injection." });
+  if (!finalUser || finalUser === "root" || finalUser === "0") findings.push({ ruleId: "DCK002", severity: "HIGH", title: "Container runs as root (missing non-root USER instruction)", remediation: "Create and switch to an unprivileged USER before CMD/ENTRYPOINT." });
+  if (hasPipeShell) findings.push({ ruleId: "DCK003", severity: "HIGH", title: "Remote curl/wget pipe-to-shell inside RUN step", remediation: "Download artifacts explicitly, verify SHA-256 digests, then execute." });
+  if (hasUnpinnedFrom) findings.push({ ruleId: "DCK004", severity: "MEDIUM", title: "Unpinned base image tag (:latest or missing tag/digest)", remediation: "Pin base images to an explicit version tag and/or immutable @sha256 digest." });
+  if (hasRemoteAdd) findings.push({ ruleId: "DCK005", severity: "MEDIUM", title: "Remote URL used with ADD instruction", remediation: "Use curl/wget with checksum verification + COPY instead of remote ADD." });
+  if (hasChmod777) findings.push({ ruleId: "DCK006", severity: "MEDIUM", title: "Overly permissive chmod 777 detected", remediation: "Grant least-privilege permissions (e.g. 0755/0644) to non-root user." });
+  if (hasCacheBloat) findings.push({ ruleId: "DCK007", severity: "LOW", title: "Package manager cache retained (missing --no-cache-dir or apt lists cleanup)", remediation: "Use pip --no-cache-dir and rm -rf /var/lib/apt/lists/* in the same RUN layer." });
+  if (hasRiskyExpose) findings.push({ ruleId: "DCK008", severity: "LOW", title: "Risky administrative port exposed (22/SSH or 3389/RDP)", remediation: "Remove SSH/RDP daemons and EXPOSE ports from container images." });
 
   return {
     target: filename,
     ...summarizeFindings(findings),
     lineCount: rawLines.length,
     findings,
+    scannedAt: new Date().toISOString(),
+  };
+}
+
+export function auditGithubActionsWorkflow(yamlText, filename = "workflow.yml") {
+  const raw = String(yamlText || "");
+  const lines = raw ? raw.split(/\r?\n/) : [];
+  const findings = [];
+
+  let inRunBlock = false;
+  let runIndent = 0;
+  let inPermsBlock = false;
+  let permsIndent = 0;
+  let permsWriteCount = 0;
+  let permsStartLine = 0;
+  let hasPrTarget = false;
+  let prTargetLine = 0;
+  let checkoutLine = 0;
+  let checkoutRefUnsafe = false;
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const lineNo = idx + 1;
+    const rawLine = lines[idx];
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = rawLine.search(/\S/);
+
+    if (inRunBlock && indent <= runIndent && !trimmed.startsWith("-")) {
+      inRunBlock = false;
+    }
+    if (inPermsBlock && indent <= permsIndent) {
+      if (permsWriteCount >= 3) {
+        findings.push({
+          ruleId: "GHA004",
+          severity: "HIGH",
+          line: permsStartLine,
+          title: "Overly broad GITHUB_TOKEN write permissions across multiple scopes",
+          remediation: "Scope permissions down per-job to the minimal required read/write scopes.",
+        });
+      }
+      inPermsBlock = false;
+      permsWriteCount = 0;
+    }
+
+    if (/\bpull_request_target\b/.test(trimmed)) {
+      hasPrTarget = true;
+      prTargetLine = lineNo;
+    }
+
+    if (SECRET_RE.test(rawLine)) {
+      findings.push({
+        ruleId: "GHA003",
+        severity: "CRITICAL",
+        line: lineNo,
+        title: "Hardcoded secret or private token detected in workflow file",
+        remediation: "Store credentials in GitHub Actions secrets (`${{ secrets.* }}`), never plaintext.",
+      });
+    }
+
+    if (/^permissions\s*:\s*write-all\b/i.test(trimmed)) {
+      findings.push({
+        ruleId: "GHA004",
+        severity: "HIGH",
+        line: lineNo,
+        title: "`permissions: write-all` grants excessive GITHUB_TOKEN authority",
+        remediation: "Follow least privilege (e.g. `permissions: { contents: read }`).",
+      });
+    } else if (/^permissions\s*:\s*$/i.test(trimmed)) {
+      inPermsBlock = true;
+      permsIndent = indent;
+      permsWriteCount = 0;
+      permsStartLine = lineNo;
+    } else if (inPermsBlock && /:\s*write\b/i.test(trimmed)) {
+      permsWriteCount += 1;
+    }
+
+    const mUses = trimmed.match(/^(?:-\s*)?uses\s*:\s*([^\s#]+)/i);
+    if (mUses) {
+      const target = mUses[1].replace(/^['"]|['"]$/g, "");
+      if (target.startsWith("actions/checkout")) checkoutLine = lineNo;
+      if (!target.startsWith("./") && !target.startsWith("docker://") && target.includes("@")) {
+        const ref = target.split("@").pop() || "";
+        if (!/^[0-9a-f]{40}$/i.test(ref)) {
+          findings.push({
+            ruleId: "GHA005",
+            severity: "MEDIUM",
+            line: lineNo,
+            title: `Action reference \`${target}\` is not pinned to an immutable 40-char commit SHA`,
+            remediation: "Pin third-party GitHub Actions to full commit SHAs with version comments.",
+          });
+        }
+      }
+    }
+
+    if (checkoutLine > 0 && /github\.event\.pull_request\.head/i.test(trimmed)) {
+      checkoutRefUnsafe = true;
+    }
+
+    const mRun = trimmed.match(/^(?:-\s*)?run\s*:\s*(.*)$/i);
+    if (mRun) {
+      const val = mRun[1].trim();
+      if (val === "|" || val === "|-" || val === ">" || val === ">-") {
+        inRunBlock = true;
+        runIndent = indent;
+      } else {
+        if (GHA_UNTRUSTED_RE.test(val)) {
+          findings.push({
+            ruleId: "GHA001",
+            severity: "CRITICAL",
+            line: lineNo,
+            title: "Untrusted GitHub event expression interpolated directly into `run:` shell script",
+            remediation: "Bind `${{ github.event... }}` via step `env:` variables and quote cleanly in shell.",
+          });
+        }
+        if (PIPE_SHELL_RE.test(val)) {
+          findings.push({
+            ruleId: "GHA006",
+            severity: "MEDIUM",
+            line: lineNo,
+            title: "Remote curl/wget pipe-to-shell executed inside workflow `run:` step",
+            remediation: "Download dependencies from pinned packages or verify SHA-256 checksums before execution.",
+          });
+        }
+      }
+    } else if (inRunBlock) {
+      if (GHA_UNTRUSTED_RE.test(trimmed)) {
+        findings.push({
+          ruleId: "GHA001",
+          severity: "CRITICAL",
+          line: lineNo,
+          title: "Untrusted GitHub event expression interpolated inside multi-line `run:` block",
+          remediation: "Move `${{ ... }}` into `env:` and reference `$VAR` safely with double quotes.",
+        });
+      }
+      if (PIPE_SHELL_RE.test(trimmed)) {
+        findings.push({
+          ruleId: "GHA006",
+          severity: "MEDIUM",
+          line: lineNo,
+          title: "Remote curl/wget pipe-to-shell inside multi-line `run:` block",
+          remediation: "Download with checksum verification instead of piping remote scripts directly to shell.",
+        });
+      }
+    }
+  }
+
+  if (inPermsBlock && permsWriteCount >= 3) {
+    findings.push({
+      ruleId: "GHA004",
+      severity: "HIGH",
+      line: permsStartLine,
+      title: "Overly broad GITHUB_TOKEN write permissions across multiple scopes",
+      remediation: "Scope permissions down per-job to the minimal required read/write scopes.",
+    });
+  }
+
+  if (hasPrTarget && checkoutRefUnsafe) {
+    findings.push({
+      ruleId: "GHA002",
+      severity: "CRITICAL",
+      line: prTargetLine || checkoutLine,
+      title: "`pull_request_target` combined with checkout of untrusted PR head ref",
+      remediation: "Use `pull_request` for untrusted builds or isolate `pull_request_target` without checking out fork code.",
+    });
+  }
+
+  return {
+    target: filename,
+    ...summarizeFindings(findings),
+    lineCount: lines.length,
+    findings,
+    disclaimer: "Defensive static heuristic check only; does not guarantee coverage of all CI/CD or runtime vulnerabilities.",
     scannedAt: new Date().toISOString(),
   };
 }
@@ -383,7 +537,7 @@ async function getFeePayer(cfg, fetcher) {
       }
     }
   } catch {
-    // Fallback safely to configured feePayer
+    // Fallback safely
   }
   return cfg.DEFAULT_FEE_PAYER;
 }
@@ -472,11 +626,7 @@ async function runWithX402(request, env, spec, fetcher, handlerFn, stats) {
 
   const reqVer = Number(paymentPayload.x402Version || 2) === 1 ? 1 : 2;
   const paymentRequirements = buildRequirement(request.url, spec, cfg, feePayer, reqVer);
-  const verifyBody = {
-    x402Version: reqVer,
-    paymentPayload,
-    paymentRequirements,
-  };
+  const verifyBody = { x402Version: reqVer, paymentPayload, paymentRequirements };
 
   const vRes = await callFacilitator(`${cfg.FACILITATOR_URL}/verify`, verifyBody, fetcher, 10000);
   if (!vRes.ok || vRes.data?.isValid !== true) {
@@ -511,46 +661,170 @@ async function runWithX402(request, env, spec, fetcher, handlerFn, stats) {
   });
 }
 
+async function fetchJsonWithTimeout(url, fetcher, timeoutMs = 4500) {
+  const ac = new AbortController();
+  const tid = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const r = await fetcher(url, {
+      headers: { "User-Agent": "MCPAuditX402/1.2" },
+      signal: ac.signal,
+    });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(tid);
+  }
+}
+
 async function fetchLiveBounties(urlObj, fetcher) {
   const minUsd = Number(urlObj.searchParams.get("min_usd") || "1");
   const maxUsd = Number(urlObj.searchParams.get("max_usd") || "5000");
   const limit = Math.max(1, Math.min(50, Number(urlObj.searchParams.get("limit") || "20")));
+  const sourceFilter = (urlObj.searchParams.get("source") || "").trim().toLowerCase();
+
+  const [stRes, opRes] = await Promise.allSettled([
+    fetchJsonWithTimeout("https://superteam.fun/api/listings", fetcher, 4500),
+    fetchJsonWithTimeout("https://api.opire.dev/rewards", fetcher, 4500),
+  ]);
 
   const items = [];
-  try {
-    const r = await fetcher("https://superteam.fun/api/listings", {
-      headers: { "User-Agent": "MCPAuditX402/1.1" },
-    });
-    if (r.ok) {
-      const rows = await r.json();
-      const nowMs = Date.now();
-      for (const it of Array.isArray(rows) ? rows : []) {
-        if (String(it.type || "").toLowerCase() !== "bounty") continue;
-        if (it.deadline && Date.parse(it.deadline) <= nowMs) continue;
-        const tok = String(it.token || "USDC").toUpperCase();
-        const rawAmt = Number(it.rewardAmount || 0);
-        const usd = tok === "SOL" ? rawAmt * 180 : ["USDC", "USD", "USDG", "USDT"].includes(tok) ? rawAmt : 0;
-        if (usd < minUsd || usd > maxUsd) continue;
-        items.push({
-          id: `superteam:${it.id}`,
-          source: "superteam",
-          title: it.title || "",
-          url: `https://superteam.fun/listings/bounties/${it.slug || it.id}`,
-          amountUsd: usd,
-          currency: tok,
-          agentAccess: it.agentAccess || "HUMAN_ONLY",
-          deadline: it.deadline || "",
-        });
-      }
+  const activeSources = [];
+
+  if (stRes.status === "fulfilled" && Array.isArray(stRes.value)) {
+    activeSources.push("superteam");
+    const nowMs = Date.now();
+    for (const it of stRes.value) {
+      if (String(it.type || "").toLowerCase() !== "bounty") continue;
+      if (it.deadline && Date.parse(it.deadline) <= nowMs) continue;
+      const tok = String(it.token || "USDC").toUpperCase();
+      const rawAmt = Number(it.rewardAmount || 0);
+      const usd = tok === "SOL" ? rawAmt * 180 : ["USDC", "USD", "USDG", "USDT"].includes(tok) ? rawAmt : 0;
+      if (usd < minUsd || usd > maxUsd) continue;
+      items.push({
+        id: `superteam:${it.id}`,
+        source: "superteam",
+        title: it.title || "",
+        url: `https://superteam.fun/listings/bounties/${it.slug || it.id}`,
+        amountUsd: Number(usd.toFixed(2)),
+        currency: tok,
+        escrowed: true,
+        agentAccess: it.agentAccess || "HUMAN_ONLY",
+        deadline: it.deadline || "",
+      });
     }
-  } catch {
-    // Non-fatal
   }
 
+  if (opRes.status === "fulfilled" && Array.isArray(opRes.value)) {
+    activeSources.push("opire");
+    for (const row of opRes.value) {
+      const url = String(row.url || "").trim();
+      if (!url) continue;
+      if ((row.claimerUsers && row.claimerUsers.length) || (row.tryingUsers || []).length > 2) continue;
+      const price = row.pendingPrice || {};
+      const rawVal = Number(price.value || 0);
+      const unit = String(price.unit || "USD_CENT").toUpperCase();
+      const usd = unit.includes("CENT") ? rawVal / 100.0 : rawVal;
+      if (usd < minUsd || usd > maxUsd) continue;
+      items.push({
+        id: `opire:${row.id || url.split("/").slice(-3).join("_")}`,
+        source: "opire",
+        title: row.title || "Opire Bounty",
+        url,
+        amountUsd: Number(usd.toFixed(2)),
+        currency: "USD",
+        escrowed: true,
+        languages: Array.isArray(row.programmingLanguages) ? row.programmingLanguages : [],
+        deadline: "",
+      });
+    }
+  }
+
+  const filtered = sourceFilter ? items.filter((it) => it.source === sourceFilter) : items;
+  filtered.sort((a, b) => b.amountUsd - a.amountUsd);
+
   return {
-    count: Math.min(limit, items.length),
-    items: items.slice(0, limit),
+    count: Math.min(limit, filtered.length),
+    sources: activeSources,
+    items: filtered.slice(0, limit),
     fetchedAt: new Date().toISOString(),
+  };
+}
+
+function buildOpenApiSpec(origin, network, asset, payTo) {
+  const paidMeta = (priceStr, atomicAmount) => ({
+    protocols: ["x402"],
+    pricingMode: "fixed",
+    price: priceStr,
+    amountAtomic: atomicAmount,
+    currency: "USDC",
+    network,
+    asset,
+    payTo,
+  });
+  const resp402 = {
+    description: "Payment Required (x402 v2 PAYMENT-REQUIRED header + extensions.bazaar)",
+    content: { "application/json": { schema: { type: "object" } } },
+  };
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "mcp-audit-x402",
+      version: "1.2.0",
+      description: "Pay-per-request static security auditing & live funded bounty aggregator for AI agents gated by x402 Solana USDC.",
+    },
+    servers: [{ url: origin }],
+    paths: {
+      "/health": { get: { summary: "Service health and pricing metadata", responses: { "200": { description: "OK" } } } },
+      "/stats": { get: { summary: "Lightweight per-isolate x402 request counters", responses: { "200": { description: "OK" } } } },
+      "/v1/demo": { get: { summary: "Free deterministic MCP security scan demo", responses: { "200": { description: "OK" } } } },
+      "/v1/scan": {
+        post: {
+          summary: "MCP config & tool schema security audit ($0.01 USDC)",
+          "x-payment-info": paidMeta("$0.01", "10000"),
+          requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { mcpServers: { type: "object" }, tools: { type: "array" } } } } } },
+          responses: { "200": { description: "Security audit report" }, "402": resp402 },
+        },
+      },
+      "/v1/audit-skill": {
+        post: {
+          summary: "AI Agent SKILL.md security auditor ($0.01 USDC)",
+          "x-payment-info": paidMeta("$0.01", "10000"),
+          requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["markdown"], properties: { markdown: { type: "string" }, filename: { type: "string" } } } } } },
+          responses: { "200": { description: "SKILL.md security audit report" }, "402": resp402 },
+        },
+      },
+      "/v1/audit-dockerfile": {
+        post: {
+          summary: "Dockerfile security & bloat auditor ($0.01 USDC)",
+          "x-payment-info": paidMeta("$0.01", "10000"),
+          requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["dockerfile"], properties: { dockerfile: { type: "string" }, filename: { type: "string" } } } } } },
+          responses: { "200": { description: "Dockerfile security audit report" }, "402": resp402 },
+        },
+      },
+      "/v1/audit-github-actions": {
+        post: {
+          summary: "GitHub Actions workflow static security auditor ($0.01 USDC)",
+          "x-payment-info": paidMeta("$0.01", "10000"),
+          requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["yaml"], properties: { yaml: { type: "string" }, filename: { type: "string" } } } } } },
+          responses: { "200": { description: "Workflow security audit report" }, "402": resp402 },
+        },
+      },
+      "/v1/bounties": {
+        get: {
+          summary: "Multi-source live funded open-source bounty feed ($0.005 USDC)",
+          "x-payment-info": paidMeta("$0.005", "5000"),
+          parameters: [
+            { name: "min_usd", in: "query", schema: { type: "number" } },
+            { name: "max_usd", in: "query", schema: { type: "number" } },
+            { name: "limit", in: "query", schema: { type: "integer" } },
+            { name: "source", in: "query", schema: { type: "string" } },
+          ],
+          responses: { "200": { description: "Normalized live bounties list" }, "402": resp402 },
+        },
+      },
+    },
   };
 }
 
@@ -587,44 +861,46 @@ export function createWorkerHandler(customFetch) {
         return jsonResp({
           ok: true,
           service: "mcp-audit-x402",
-          version: "1.1.0",
+          version: "1.2.0",
           network,
           asset,
           payTo,
           facilitator,
-          freeRoutes: ["/health", "/stats", "/.well-known/x402", "/v1/demo"],
+          freeRoutes: ["/health", "/stats", "/openapi.json", "/.well-known/x402", "/v1/demo"],
           paidRoutes: {
             "POST /v1/scan": { priceUsd: "0.01", amountAtomic: "10000" },
             "GET /v1/bounties": { priceUsd: "0.005", amountAtomic: "5000" },
             "POST /v1/audit-skill": { priceUsd: "0.01", amountAtomic: "10000" },
             "POST /v1/audit-dockerfile": { priceUsd: "0.01", amountAtomic: "10000" },
+            "POST /v1/audit-github-actions": { priceUsd: "0.01", amountAtomic: "10000" },
           },
         });
       }
 
       if (request.method === "GET" && path === "/stats") {
-        return jsonResp({
-          ok: true,
-          service: "mcp-audit-x402",
-          version: "1.1.0",
-          ...stats,
-        });
+        return jsonResp({ ok: true, service: "mcp-audit-x402", version: "1.2.0", ...stats });
+      }
+
+      if (request.method === "GET" && path === "/openapi.json") {
+        return jsonResp(buildOpenApiSpec(urlObj.origin, network, asset, payTo));
       }
 
       if (request.method === "GET" && path === "/.well-known/x402") {
         return jsonResp({
           x402Version: 2,
           service: "mcp-audit-x402",
-          version: "1.1.0",
+          version: "1.2.0",
+          openapi: `${urlObj.origin}/openapi.json`,
           network,
           asset,
           payTo,
           facilitator,
           resources: [
             { method: "POST", path: "/v1/scan", scheme: "exact", amount: "10000", priceUsd: "0.01", description: "Static MCP security, secret leak, tool poisoning, and token budget audit." },
-            { method: "GET", path: "/v1/bounties", scheme: "exact", amount: "5000", priceUsd: "0.005", description: "Filtered live open-source & ecosystem bounty feed." },
+            { method: "GET", path: "/v1/bounties", scheme: "exact", amount: "5000", priceUsd: "0.005", description: "Multi-source live funded open-source & ecosystem bounty feed (Superteam + Opire)." },
             { method: "POST", path: "/v1/audit-skill", scheme: "exact", amount: "10000", priceUsd: "0.01", description: "Static security audit for SKILL.md and AI agent instruction files." },
             { method: "POST", path: "/v1/audit-dockerfile", scheme: "exact", amount: "10000", priceUsd: "0.01", description: "Static security and container bloat audit for Dockerfiles." },
+            { method: "POST", path: "/v1/audit-github-actions", scheme: "exact", amount: "10000", priceUsd: "0.01", description: "Static supply-chain & injection audit for GitHub Actions workflows." },
           ],
         });
       }
@@ -642,7 +918,7 @@ export function createWorkerHandler(customFetch) {
         return jsonResp({ demo: true, report: auditMcpPayload(sample, "demo:mcp.json") });
       }
 
-      if (request.method === "POST" && (path === "/v1/scan" || path === "/v1/audit-skill" || path === "/v1/audit-dockerfile")) {
+      if (request.method === "POST" && ["/v1/scan", "/v1/audit-skill", "/v1/audit-dockerfile", "/v1/audit-github-actions"].includes(path)) {
         const rawText = await request.text();
         if (new TextEncoder().encode(rawText).length > MAX_BODY_BYTES) {
           return jsonResp({ error: "Payload exceeds 256 KB limit" }, 413);
@@ -654,17 +930,8 @@ export function createWorkerHandler(customFetch) {
               name: "MCP Security & Token Budget Scanner",
               amount: "10000",
               description: "Static MCP security, secret-leak, tool-poisoning, and context token-tax audit ($0.01 USDC).",
-              inputSchema: {
-                type: "object",
-                properties: {
-                  mcpServers: { type: "object", description: "Map of MCP server configs" },
-                  tools: { type: "array", description: "Optional MCP tool schemas for poisoning check" },
-                },
-              },
-              outputSchema: {
-                type: "object",
-                properties: { score: { type: "number" }, grade: { type: "string" }, findings: { type: "array" }, estimatedTokenTax: { type: "number" } },
-              },
+              inputSchema: { type: "object", properties: { mcpServers: { type: "object" }, tools: { type: "array" } } },
+              outputSchema: { type: "object", properties: { score: { type: "number" }, grade: { type: "string" }, findings: { type: "array" }, estimatedTokenTax: { type: "number" } } },
             },
             run: (parsed) => ({ data: auditMcpPayload(parsed, "api:scan") }),
           },
@@ -673,23 +940,11 @@ export function createWorkerHandler(customFetch) {
               name: "AI Agent SKILL.md Security Auditor",
               amount: "10000",
               description: "Static prompt-injection, pipe-to-shell, credential-harvesting, and hidden-unicode audit for SKILL.md ($0.01 USDC).",
-              inputSchema: {
-                type: "object",
-                required: ["markdown"],
-                properties: {
-                  markdown: { type: "string", description: "Raw Markdown text of SKILL.md or instruction prompt" },
-                  filename: { type: "string", description: "Optional logical filename" },
-                },
-              },
-              outputSchema: {
-                type: "object",
-                properties: { score: { type: "number" }, grade: { type: "string" }, findings: { type: "array" } },
-              },
+              inputSchema: { type: "object", required: ["markdown"], properties: { markdown: { type: "string" }, filename: { type: "string" } } },
+              outputSchema: { type: "object", properties: { score: { type: "number" }, grade: { type: "string" }, findings: { type: "array" } } },
             },
             run: (parsed) => {
-              if (typeof parsed.markdown !== "string" || !parsed.markdown.trim()) {
-                return { errorStatus: 400, error: "Field `markdown` (non-empty string) is required" };
-              }
+              if (typeof parsed.markdown !== "string" || !parsed.markdown.trim()) return { errorStatus: 400, error: "Field `markdown` (non-empty string) is required" };
               const fname = typeof parsed.filename === "string" && parsed.filename ? parsed.filename.slice(0, 120) : "SKILL.md";
               return { data: auditSkillMarkdown(parsed.markdown, fname) };
             },
@@ -699,25 +954,27 @@ export function createWorkerHandler(customFetch) {
               name: "Dockerfile Security & Bloat Auditor",
               amount: "10000",
               description: "Static root-user, unpinned image, ENV secret, curl-pipe-sh, and layer-cache audit for Dockerfiles ($0.01 USDC).",
-              inputSchema: {
-                type: "object",
-                required: ["dockerfile"],
-                properties: {
-                  dockerfile: { type: "string", description: "Raw Dockerfile content" },
-                  filename: { type: "string", description: "Optional logical filename" },
-                },
-              },
-              outputSchema: {
-                type: "object",
-                properties: { score: { type: "number" }, grade: { type: "string" }, findings: { type: "array" } },
-              },
+              inputSchema: { type: "object", required: ["dockerfile"], properties: { dockerfile: { type: "string" }, filename: { type: "string" } } },
+              outputSchema: { type: "object", properties: { score: { type: "number" }, grade: { type: "string" }, findings: { type: "array" } } },
             },
             run: (parsed) => {
-              if (typeof parsed.dockerfile !== "string" || !parsed.dockerfile.trim()) {
-                return { errorStatus: 400, error: "Field `dockerfile` (non-empty string) is required" };
-              }
+              if (typeof parsed.dockerfile !== "string" || !parsed.dockerfile.trim()) return { errorStatus: 400, error: "Field `dockerfile` (non-empty string) is required" };
               const fname = typeof parsed.filename === "string" && parsed.filename ? parsed.filename.slice(0, 120) : "Dockerfile";
               return { data: auditDockerfile(parsed.dockerfile, fname) };
+            },
+          },
+          "/v1/audit-github-actions": {
+            spec: {
+              name: "GitHub Actions Workflow Security Auditor",
+              amount: "10000",
+              description: "Defensive static supply-chain, script-injection, and permission-scope audit for GitHub Actions YAML ($0.01 USDC).",
+              inputSchema: { type: "object", required: ["yaml"], properties: { yaml: { type: "string" }, filename: { type: "string" } } },
+              outputSchema: { type: "object", properties: { score: { type: "number" }, grade: { type: "string" }, findings: { type: "array" }, disclaimer: { type: "string" } } },
+            },
+            run: (parsed) => {
+              if (typeof parsed.yaml !== "string" || !parsed.yaml.trim()) return { errorStatus: 400, error: "Field `yaml` (non-empty string) is required" };
+              const fname = typeof parsed.filename === "string" && parsed.filename ? parsed.filename.slice(0, 120) : "workflow.yml";
+              return { data: auditGithubActionsWorkflow(parsed.yaml, fname) };
             },
           },
         };
@@ -749,27 +1006,22 @@ export function createWorkerHandler(customFetch) {
           request,
           env,
           {
-            name: "Open-Source Micro-Bounty Feed",
+            name: "Multi-Source Funded Micro-Bounty Feed",
             amount: "5000",
-            description: "Filtered live open-source cash bounty feed normalized to USD ($0.005 USDC).",
+            description: "Multi-source live open-source & ecosystem funded bounty feed (Superteam + Opire) normalized to USD ($0.005 USDC).",
             inputSchema: {
               type: "object",
               properties: {
-                min_usd: { type: "number", description: "Minimum reward in USD" },
-                max_usd: { type: "number", description: "Maximum reward in USD" },
-                limit: { type: "integer", description: "Max items (1-50)" },
+                min_usd: { type: "number" },
+                max_usd: { type: "number" },
+                limit: { type: "integer" },
+                source: { type: "string" },
               },
             },
-            outputSchema: {
-              type: "object",
-              properties: { count: { type: "integer" }, items: { type: "array" } },
-            },
+            outputSchema: { type: "object", properties: { count: { type: "integer" }, sources: { type: "array" }, items: { type: "array" } } },
           },
           fetcher,
-          async () => {
-            const data = await fetchLiveBounties(urlObj, fetcher);
-            return { data };
-          },
+          async () => ({ data: await fetchLiveBounties(urlObj, fetcher) }),
           stats,
         );
       }

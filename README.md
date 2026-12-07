@@ -4,13 +4,15 @@ Zero-dependency Cloudflare Worker paid micro-API gated by **x402** micropayments
 
 ## Endpoints
 - `GET /health` (Free) — service metadata, payTo address, pricing table
-- `GET /stats` (Free) — lightweight per-isolate request, 402 challenge & settlement telemetry
+- `GET /stats` (Free) — lightweight per-isolate telemetry
+- `GET /openapi.json` (Free) — OpenAPI 3.1.0 specification with `x-payment-info` extensions
 - `GET /.well-known/x402` (Free) — machine-readable x402 v2 resource discovery
 - `GET /v1/demo` (Free) — deterministic MCP security scan demo
 - `POST /v1/scan` (`0.01 USDC`) — static MCP security, secret-leak, prompt-injection & token budget audit
-- `POST /v1/audit-skill` (`0.01 USDC`) — static prompt-injection, pipe-to-shell, credential-harvesting & hidden-unicode audit for `SKILL.md`
-- `POST /v1/audit-dockerfile` (`0.01 USDC`) — static root-user, unpinned base image, `ENV` secret & layer bloat audit for `Dockerfile`
-- `GET /v1/bounties` (`0.005 USDC`) — live filtered open-source bounty feed
+- `POST /v1/audit-skill` (`0.01 USDC`) — static audit for `SKILL.md` & agent instructions
+- `POST /v1/audit-dockerfile` (`0.01 USDC`) — static security & bloat audit for `Dockerfile`
+- `POST /v1/audit-github-actions` (`0.01 USDC`) — static supply-chain & script-injection audit for GitHub Actions workflows
+- `GET /v1/bounties` (`0.005 USDC`) — live funded multi-source bounty feed (Superteam + Opire)
 
 ## Local Test
 ```bash
