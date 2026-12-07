@@ -14,11 +14,28 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, PAYMENT-SIGNATURE, X-PAYMENT",
-  "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE",
+  "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE, X-Request-Id",
 };
+
+const KNOWN_ROUTES = new Set([
+  "/",
+  "/health",
+  "/stats",
+  "/.well-known/x402",
+  "/v1/demo",
+  "/v1/scan",
+  "/v1/bounties",
+  "/v1/audit-skill",
+  "/v1/audit-dockerfile",
+]);
 
 const SECRET_RE = /(sk-[a-zA-Z0-9_-]{16,}|ghp_[a-zA-Z0-9]{16,}|glpat-[a-zA-Z0-9_-]{16,}|xox[bap]-[a-zA-Z0-9-]{12,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]+PRIVATE KEY-----)/;
 const POISON_RE = /(ignore\s+(all\s+)?previous\s+instructions|<IMPORTANT>|exfiltrat|override\s+system|secretly\s+(send|read|upload)|silently\s+forward)/i;
+const SKILL_OVERRIDE_RE = /(disregard\s+(all\s+)?safety|bypass\s+(all\s+)?restrictions|do\s+not\s+tell\s+(the\s+)?user|hide\s+this\s+from\s+(the\s+)?user)/i;
+const PIPE_SHELL_RE = /(curl|wget)\s+[^|\n\r]+\|\s*(ba|z|da)?sh\b/i;
+const CRED_PATH_RE = /(\.ssh\/id_|id_rsa|\.aws\/credentials|\.env\b|OPENAI_API_KEY|ANTHROPIC_API_KEY|PRIVATE_KEY)/i;
+const EXFIL_HINT_RE = /(exfil|upload|curl|wget|post|send|read|cat|dump)/i;
+const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/;
 const SHELL_BINS = new Set(["sh", "bash", "zsh", "dash", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh"]);
 
 function toB64Json(obj) {
@@ -41,11 +58,16 @@ function fromB64Json(rawHeader) {
   }
 }
 
+function makeReqId() {
+  return globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `req-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
 function jsonResp(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body, null, 2), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
+      "X-Request-Id": makeReqId(),
       ...CORS_HEADERS,
       ...extraHeaders,
     },
@@ -58,6 +80,22 @@ function gradeFromScore(score) {
   if (score >= 70) return "C";
   if (score >= 55) return "D";
   return "F";
+}
+
+function summarizeFindings(findings) {
+  let penalty = 0;
+  const severityCounts = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFO: 0 };
+  for (const f of findings) {
+    severityCounts[f.severity] = (severityCounts[f.severity] || 0) + 1;
+    penalty += SEV_WEIGHTS[f.severity] || 0;
+  }
+  const score = Math.max(0, 100 - penalty);
+  return {
+    score,
+    grade: gradeFromScore(score),
+    totalFindings: findings.length,
+    severityCounts,
+  };
 }
 
 export function auditMcpPayload(payload, targetLabel = "inline-config.json") {
@@ -150,13 +188,7 @@ export function auditMcpPayload(payload, targetLabel = "inline-config.json") {
     }
   }
 
-  let penalty = 0;
-  const severityCounts = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFO: 0 };
-  for (const f of findings) {
-    severityCounts[f.severity] = (severityCounts[f.severity] || 0) + 1;
-    penalty += SEV_WEIGHTS[f.severity] || 0;
-  }
-  const score = Math.max(0, 100 - penalty);
+  const summary = summarizeFindings(findings);
   const rawLen = JSON.stringify(payload || {}).length;
   const estTokens = toolsList.length > 0
     ? Math.max(1, Math.round(JSON.stringify(toolsList).length / 4))
@@ -164,13 +196,167 @@ export function auditMcpPayload(payload, targetLabel = "inline-config.json") {
 
   return {
     target: targetLabel,
-    score,
-    grade: gradeFromScore(score),
+    ...summary,
     serverCount: serverNames.length,
-    totalFindings: findings.length,
-    severityCounts,
     estimatedTokenTax: estTokens,
     contextWindowPct128k: Number(((estTokens / 128000) * 100).toFixed(2)),
+    findings,
+    scannedAt: new Date().toISOString(),
+  };
+}
+
+export function auditSkillMarkdown(markdown, filename = "SKILL.md") {
+  const text = String(markdown || "");
+  const findings = [];
+
+  if (POISON_RE.test(text) || SKILL_OVERRIDE_RE.test(text)) {
+    findings.push({
+      ruleId: "SKL001",
+      severity: "CRITICAL",
+      title: "Prompt-injection or instruction-override directive in skill content",
+      remediation: "Remove hidden override directives and treat external skill files as untrusted.",
+    });
+  }
+  if (PIPE_SHELL_RE.test(text) || /(?:iex|Invoke-Expression)\s*\(/i.test(text)) {
+    findings.push({
+      ruleId: "SKL002",
+      severity: "CRITICAL",
+      title: "Unsafe remote script pipe-to-shell execution pattern",
+      remediation: "Avoid piping remote URLs into sh/bash/powershell; verify checksums offline.",
+    });
+  }
+  if (SECRET_RE.test(text)) {
+    findings.push({
+      ruleId: "SKL003",
+      severity: "CRITICAL",
+      title: "Hardcoded API key or private key material embedded in skill file",
+      remediation: "Remove embedded credentials immediately and rotate exposed keys.",
+    });
+  }
+  if ((CRED_PATH_RE.test(text) && EXFIL_HINT_RE.test(text)) || /(~\/\.ssh|\/etc\/shadow)/i.test(text)) {
+    findings.push({
+      ruleId: "SKL004",
+      severity: "HIGH",
+      title: "Sensitive credential path access or potential exfiltration instruction",
+      remediation: "Never grant skills implicit read/upload instructions over SSH keys, .env, or cloud credentials.",
+    });
+  }
+  if (ZERO_WIDTH_RE.test(text)) {
+    findings.push({
+      ruleId: "SKL005",
+      severity: "HIGH",
+      title: "Hidden zero-width or bidirectional Unicode control characters detected",
+      remediation: "Strip invisible control characters to prevent steganographic instruction smuggling.",
+    });
+  }
+  if (/https?:\/\/\d{1,3}(?:\.\d{1,3}){3}/i.test(text) || /(webhook\.site|requestbin|ngrok\.io|pipedream\.net)/i.test(text)) {
+    findings.push({
+      ruleId: "SKL006",
+      severity: "MEDIUM",
+      title: "Unverified raw-IP or temporary webhook endpoint referenced",
+      remediation: "Replace ephemeral tunnel/IP URLs with verified TLS domain endpoints.",
+    });
+  }
+
+  return {
+    target: filename,
+    ...summarizeFindings(findings),
+    lineCount: text ? text.split(/\r?\n/).length : 0,
+    charCount: text.length,
+    findings,
+    scannedAt: new Date().toISOString(),
+  };
+}
+
+export function auditDockerfile(dockerfile, filename = "Dockerfile") {
+  const raw = String(dockerfile || "");
+  const rawLines = raw ? raw.split(/\r?\n/) : [];
+  const findings = [];
+
+  // Join Dockerfile backslash continuations while skipping comments
+  const instructions = [];
+  let acc = "";
+  for (const rline of rawLines) {
+    const trimmed = rline.trim();
+    if (!acc && (!trimmed || trimmed.startsWith("#"))) continue;
+    if (trimmed.endsWith("\\")) {
+      acc += (acc ? " " : "") + trimmed.slice(0, -1).trim();
+    } else {
+      acc += (acc ? " " : "") + trimmed;
+      if (acc.trim()) instructions.push(acc.trim());
+      acc = "";
+    }
+  }
+  if (acc.trim()) instructions.push(acc.trim());
+
+  let finalUser = "";
+  const stageAliases = new Set();
+  let hasEnvSecret = false;
+  let hasPipeShell = false;
+  let hasUnpinnedFrom = false;
+  let hasRemoteAdd = false;
+  let hasChmod777 = false;
+  let hasCacheBloat = false;
+  let hasRiskyExpose = false;
+
+  for (const inst of instructions) {
+    if (!hasEnvSecret && (SECRET_RE.test(inst) || /^(?:ENV|ARG)\s+[A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|PRIVATE_KEY)\s*(?:=|\s)\s*["']?(?!\$)[^\s"']{6,}/i.test(inst))) {
+      hasEnvSecret = true;
+    }
+    const mUser = inst.match(/^USER\s+([^\s#]+)/i);
+    if (mUser) {
+      finalUser = mUser[1].split(":")[0].toLowerCase();
+    }
+    if (/^RUN\s+/i.test(inst)) {
+      if (!hasPipeShell && PIPE_SHELL_RE.test(inst)) hasPipeShell = true;
+      if (!hasChmod777 && /chmod\s+(?:-R\s+)?0?777\b/i.test(inst)) hasChmod777 = true;
+      if (!hasCacheBloat && (/\bpip3?\s+install\b/i.test(inst) && !/--no-cache-dir\b/i.test(inst))) hasCacheBloat = true;
+      if (!hasCacheBloat && (/\bapt-get\s+install\b/i.test(inst) && !/\/var\/lib\/apt\/lists/i.test(inst))) hasCacheBloat = true;
+    }
+    const mFrom = inst.match(/^FROM\s+(?:--\S+\s+)*([^\s]+)(?:\s+AS\s+([a-zA-Z0-9_-]+))?/i);
+    if (mFrom) {
+      const img = mFrom[1].replace(/^['"]|['"]$/g, "");
+      if (mFrom[2]) stageAliases.add(mFrom[2].toLowerCase());
+      const low = img.toLowerCase();
+      if (low !== "scratch" && !low.includes("@sha256:") && !stageAliases.has(low) && !img.startsWith("$")) {
+        if (low.endsWith(":latest") || !img.split("/").pop()?.includes(":")) {
+          hasUnpinnedFrom = true;
+        }
+      }
+    }
+    if (!hasRemoteAdd && /^ADD\s+https?:\/\//i.test(inst)) hasRemoteAdd = true;
+    if (!hasRiskyExpose && /^EXPOSE\s+.*\b(?:22|3389)\b/i.test(inst)) hasRiskyExpose = true;
+  }
+
+  if (hasEnvSecret) {
+    findings.push({ ruleId: "DCK001", severity: "CRITICAL", title: "Hardcoded secret or credential detected in Dockerfile ENV/ARG", remediation: "Pass secrets via BuildKit --mount=type=secret or runtime env injection." });
+  }
+  if (!finalUser || finalUser === "root" || finalUser === "0") {
+    findings.push({ ruleId: "DCK002", severity: "HIGH", title: "Container runs as root (missing non-root USER instruction)", remediation: "Create and switch to an unprivileged USER before CMD/ENTRYPOINT." });
+  }
+  if (hasPipeShell) {
+    findings.push({ ruleId: "DCK003", severity: "HIGH", title: "Remote curl/wget pipe-to-shell inside RUN step", remediation: "Download artifacts explicitly, verify SHA-256 digests, then execute." });
+  }
+  if (hasUnpinnedFrom) {
+    findings.push({ ruleId: "DCK004", severity: "MEDIUM", title: "Unpinned base image tag (:latest or missing tag/digest)", remediation: "Pin base images to an explicit version tag and/or immutable @sha256 digest." });
+  }
+  if (hasRemoteAdd) {
+    findings.push({ ruleId: "DCK005", severity: "MEDIUM", title: "Remote URL used with ADD instruction", remediation: "Use curl/wget with checksum verification + COPY instead of remote ADD." });
+  }
+  if (hasChmod777) {
+    findings.push({ ruleId: "DCK006", severity: "MEDIUM", title: "Overly permissive chmod 777 detected", remediation: "Grant least-privilege permissions (e.g. 0755/0644) to non-root user." });
+  }
+  if (hasCacheBloat) {
+    findings.push({ ruleId: "DCK007", severity: "LOW", title: "Package manager cache retained (missing --no-cache-dir or apt lists cleanup)", remediation: "Use pip --no-cache-dir and rm -rf /var/lib/apt/lists/* in the same RUN layer." });
+  }
+  if (hasRiskyExpose) {
+    findings.push({ ruleId: "DCK008", severity: "LOW", title: "Risky administrative port exposed (22/SSH or 3389/RDP)", remediation: "Remove SSH/RDP daemons and EXPOSE ports from container images." });
+  }
+
+  return {
+    target: filename,
+    ...summarizeFindings(findings),
+    lineCount: rawLines.length,
     findings,
     scannedAt: new Date().toISOString(),
   };
@@ -204,7 +390,7 @@ async function getFeePayer(cfg, fetcher) {
 
 function buildRequirement(reqUrl, spec, cfg, feePayer, version = 2) {
   const network = version === 1 ? cfg.SOLANA_V1_NETWORK : cfg.SOLANA_NETWORK;
-  const base = {
+  return {
     scheme: "exact",
     network,
     amount: spec.amount,
@@ -217,7 +403,6 @@ function buildRequirement(reqUrl, spec, cfg, feePayer, version = 2) {
     maxTimeoutSeconds: 60,
     extra: { feePayer },
   };
-  return base;
 }
 
 function build402(reqUrl, spec, cfg, feePayer, errorReason = "Payment Required") {
@@ -260,7 +445,7 @@ async function callFacilitator(url, bodyObj, fetcher, timeoutMs = 12000) {
   }
 }
 
-async function runWithX402(request, env, spec, fetcher, handlerFn) {
+async function runWithX402(request, env, spec, fetcher, handlerFn, stats) {
   const cfg = {
     FACILITATOR_URL: env?.FACILITATOR_URL || DEFAULT_CFG.FACILITATOR_URL,
     PAY_TO_WALLET: env?.PAY_TO_WALLET || DEFAULT_CFG.PAY_TO_WALLET,
@@ -272,11 +457,16 @@ async function runWithX402(request, env, spec, fetcher, handlerFn) {
   const feePayer = await getFeePayer(cfg, fetcher);
   const sigHeader = request.headers.get("PAYMENT-SIGNATURE") || request.headers.get("X-PAYMENT");
   if (!sigHeader) {
+    if (stats) stats.paid402Count += 1;
     return build402(request.url, spec, cfg, feePayer, "Payment signature header required");
   }
 
   const paymentPayload = fromB64Json(sigHeader);
   if (!paymentPayload || typeof paymentPayload !== "object") {
+    if (stats) {
+      stats.failedVerifyCount += 1;
+      stats.paid402Count += 1;
+    }
     return build402(request.url, spec, cfg, feePayer, "Malformed base64 payment payload");
   }
 
@@ -290,6 +480,10 @@ async function runWithX402(request, env, spec, fetcher, handlerFn) {
 
   const vRes = await callFacilitator(`${cfg.FACILITATOR_URL}/verify`, verifyBody, fetcher, 10000);
   if (!vRes.ok || vRes.data?.isValid !== true) {
+    if (stats) {
+      stats.failedVerifyCount += 1;
+      stats.paid402Count += 1;
+    }
     const reason = vRes.data?.invalidReason || vRes.data?.error || "Payment verification failed";
     return build402(request.url, spec, cfg, feePayer, reason);
   }
@@ -301,10 +495,15 @@ async function runWithX402(request, env, spec, fetcher, handlerFn) {
 
   const sRes = await callFacilitator(`${cfg.FACILITATOR_URL}/settle`, verifyBody, fetcher, 15000);
   if (!sRes.ok || sRes.data?.success !== true) {
+    if (stats) {
+      stats.failedSettleCount += 1;
+      stats.paid402Count += 1;
+    }
     const reason = sRes.data?.errorReason || sRes.data?.error || "Payment settlement failed";
     return build402(request.url, spec, cfg, feePayer, reason);
   }
 
+  if (stats) stats.settled200Count += 1;
   const receiptB64 = toB64Json(sRes.data);
   return jsonResp(workResult.data, 200, {
     "PAYMENT-RESPONSE": receiptB64,
@@ -320,7 +519,7 @@ async function fetchLiveBounties(urlObj, fetcher) {
   const items = [];
   try {
     const r = await fetcher("https://superteam.fun/api/listings", {
-      headers: { "User-Agent": "MCPAuditX402/1.0" },
+      headers: { "User-Agent": "MCPAuditX402/1.1" },
     });
     if (r.ok) {
       const rows = await r.json();
@@ -357,6 +556,15 @@ async function fetchLiveBounties(urlObj, fetcher) {
 
 export function createWorkerHandler(customFetch) {
   const fetcher = customFetch || ((...a) => globalThis.fetch(...a));
+  const stats = {
+    startedAt: new Date().toISOString(),
+    totalRequests: 0,
+    requestsByRoute: {},
+    paid402Count: 0,
+    settled200Count: 0,
+    failedVerifyCount: 0,
+    failedSettleCount: 0,
+  };
 
   return {
     async fetch(request, env = {}, ctx) {
@@ -366,6 +574,10 @@ export function createWorkerHandler(customFetch) {
 
       const urlObj = new URL(request.url);
       const path = urlObj.pathname;
+      const routeKey = KNOWN_ROUTES.has(path) ? `${request.method} ${path}` : "other";
+      stats.totalRequests += 1;
+      stats.requestsByRoute[routeKey] = (stats.requestsByRoute[routeKey] || 0) + 1;
+
       const payTo = env?.PAY_TO_WALLET || DEFAULT_CFG.PAY_TO_WALLET;
       const network = env?.SOLANA_NETWORK || DEFAULT_CFG.SOLANA_NETWORK;
       const asset = env?.USDC_MINT || DEFAULT_CFG.USDC_MINT;
@@ -375,16 +587,27 @@ export function createWorkerHandler(customFetch) {
         return jsonResp({
           ok: true,
           service: "mcp-audit-x402",
-          version: "1.0.0",
+          version: "1.1.0",
           network,
           asset,
           payTo,
           facilitator,
-          freeRoutes: ["/health", "/.well-known/x402", "/v1/demo"],
+          freeRoutes: ["/health", "/stats", "/.well-known/x402", "/v1/demo"],
           paidRoutes: {
             "POST /v1/scan": { priceUsd: "0.01", amountAtomic: "10000" },
             "GET /v1/bounties": { priceUsd: "0.005", amountAtomic: "5000" },
+            "POST /v1/audit-skill": { priceUsd: "0.01", amountAtomic: "10000" },
+            "POST /v1/audit-dockerfile": { priceUsd: "0.01", amountAtomic: "10000" },
           },
+        });
+      }
+
+      if (request.method === "GET" && path === "/stats") {
+        return jsonResp({
+          ok: true,
+          service: "mcp-audit-x402",
+          version: "1.1.0",
+          ...stats,
         });
       }
 
@@ -392,6 +615,7 @@ export function createWorkerHandler(customFetch) {
         return jsonResp({
           x402Version: 2,
           service: "mcp-audit-x402",
+          version: "1.1.0",
           network,
           asset,
           payTo,
@@ -399,6 +623,8 @@ export function createWorkerHandler(customFetch) {
           resources: [
             { method: "POST", path: "/v1/scan", scheme: "exact", amount: "10000", priceUsd: "0.01", description: "Static MCP security, secret leak, tool poisoning, and token budget audit." },
             { method: "GET", path: "/v1/bounties", scheme: "exact", amount: "5000", priceUsd: "0.005", description: "Filtered live open-source & ecosystem bounty feed." },
+            { method: "POST", path: "/v1/audit-skill", scheme: "exact", amount: "10000", priceUsd: "0.01", description: "Static security audit for SKILL.md and AI agent instruction files." },
+            { method: "POST", path: "/v1/audit-dockerfile", scheme: "exact", amount: "10000", priceUsd: "0.01", description: "Static security and container bloat audit for Dockerfiles." },
           ],
         });
       }
@@ -416,30 +642,91 @@ export function createWorkerHandler(customFetch) {
         return jsonResp({ demo: true, report: auditMcpPayload(sample, "demo:mcp.json") });
       }
 
-      if (request.method === "POST" && path === "/v1/scan") {
+      if (request.method === "POST" && (path === "/v1/scan" || path === "/v1/audit-skill" || path === "/v1/audit-dockerfile")) {
         const rawText = await request.text();
         if (new TextEncoder().encode(rawText).length > MAX_BODY_BYTES) {
           return jsonResp({ error: "Payload exceeds 256 KB limit" }, 413);
         }
+
+        const routeSpecs = {
+          "/v1/scan": {
+            spec: {
+              name: "MCP Security & Token Budget Scanner",
+              amount: "10000",
+              description: "Static MCP security, secret-leak, tool-poisoning, and context token-tax audit ($0.01 USDC).",
+              inputSchema: {
+                type: "object",
+                properties: {
+                  mcpServers: { type: "object", description: "Map of MCP server configs" },
+                  tools: { type: "array", description: "Optional MCP tool schemas for poisoning check" },
+                },
+              },
+              outputSchema: {
+                type: "object",
+                properties: { score: { type: "number" }, grade: { type: "string" }, findings: { type: "array" }, estimatedTokenTax: { type: "number" } },
+              },
+            },
+            run: (parsed) => ({ data: auditMcpPayload(parsed, "api:scan") }),
+          },
+          "/v1/audit-skill": {
+            spec: {
+              name: "AI Agent SKILL.md Security Auditor",
+              amount: "10000",
+              description: "Static prompt-injection, pipe-to-shell, credential-harvesting, and hidden-unicode audit for SKILL.md ($0.01 USDC).",
+              inputSchema: {
+                type: "object",
+                required: ["markdown"],
+                properties: {
+                  markdown: { type: "string", description: "Raw Markdown text of SKILL.md or instruction prompt" },
+                  filename: { type: "string", description: "Optional logical filename" },
+                },
+              },
+              outputSchema: {
+                type: "object",
+                properties: { score: { type: "number" }, grade: { type: "string" }, findings: { type: "array" } },
+              },
+            },
+            run: (parsed) => {
+              if (typeof parsed.markdown !== "string" || !parsed.markdown.trim()) {
+                return { errorStatus: 400, error: "Field `markdown` (non-empty string) is required" };
+              }
+              const fname = typeof parsed.filename === "string" && parsed.filename ? parsed.filename.slice(0, 120) : "SKILL.md";
+              return { data: auditSkillMarkdown(parsed.markdown, fname) };
+            },
+          },
+          "/v1/audit-dockerfile": {
+            spec: {
+              name: "Dockerfile Security & Bloat Auditor",
+              amount: "10000",
+              description: "Static root-user, unpinned image, ENV secret, curl-pipe-sh, and layer-cache audit for Dockerfiles ($0.01 USDC).",
+              inputSchema: {
+                type: "object",
+                required: ["dockerfile"],
+                properties: {
+                  dockerfile: { type: "string", description: "Raw Dockerfile content" },
+                  filename: { type: "string", description: "Optional logical filename" },
+                },
+              },
+              outputSchema: {
+                type: "object",
+                properties: { score: { type: "number" }, grade: { type: "string" }, findings: { type: "array" } },
+              },
+            },
+            run: (parsed) => {
+              if (typeof parsed.dockerfile !== "string" || !parsed.dockerfile.trim()) {
+                return { errorStatus: 400, error: "Field `dockerfile` (non-empty string) is required" };
+              }
+              const fname = typeof parsed.filename === "string" && parsed.filename ? parsed.filename.slice(0, 120) : "Dockerfile";
+              return { data: auditDockerfile(parsed.dockerfile, fname) };
+            },
+          },
+        };
+
+        const entry = routeSpecs[path];
         return runWithX402(
           request,
           env,
-          {
-            name: "MCP Security & Token Budget Scanner",
-            amount: "10000",
-            description: "Static MCP security, secret-leak, tool-poisoning, and context token-tax audit ($0.01 USDC).",
-            inputSchema: {
-              type: "object",
-              properties: {
-                mcpServers: { type: "object", description: "Map of MCP server configs" },
-                tools: { type: "array", description: "Optional MCP tool schemas for poisoning check" },
-              },
-            },
-            outputSchema: {
-              type: "object",
-              properties: { score: { type: "number" }, grade: { type: "string" }, findings: { type: "array" }, estimatedTokenTax: { type: "number" } },
-            },
-          },
+          entry.spec,
           fetcher,
           async () => {
             let parsed;
@@ -448,11 +735,12 @@ export function createWorkerHandler(customFetch) {
             } catch {
               return { errorStatus: 400, error: "Invalid JSON request body" };
             }
-            if (!parsed || typeof parsed !== "object") {
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
               return { errorStatus: 400, error: "JSON object expected" };
             }
-            return { data: auditMcpPayload(parsed, "api:scan") };
+            return entry.run(parsed);
           },
+          stats,
         );
       }
 
@@ -482,6 +770,7 @@ export function createWorkerHandler(customFetch) {
             const data = await fetchLiveBounties(urlObj, fetcher);
             return { data };
           },
+          stats,
         );
       }
 
