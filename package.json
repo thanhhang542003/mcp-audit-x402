@@ -1,10 +1,20 @@
 {
   "name": "mcp-audit-x402",
-  "version": "1.0.0",
-  "description": "Zero-dependency Cloudflare Worker micro-API gated by x402 Solana USDC micropayments via PayAI facilitator.",
+  "version": "2.0.0",
+  "description": "Zero-dependency Cloudflare Worker micro-API gated by x402 Solana USDC micropayments via PayAI facilitator, with Workers AI defensive code & prompt audits and Streamable HTTP MCP discovery.",
   "license": "MIT",
   "type": "module",
   "main": "src/index.js",
+  "keywords": [
+    "mcp",
+    "x402",
+    "solana",
+    "usdc",
+    "cloudflare-workers",
+    "workers-ai",
+    "security-audit",
+    "bounty"
+  ],
   "scripts": {
     "test": "node --test test/worker.test.mjs"
   },

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.thanhhang542003/mcp-audit-x402",
+  "description": "Cloudflare Worker paid defensive security auditing & live bounty micro-API gated by x402 Solana USDC micropayments, with Streamable HTTP MCP discovery and Workers AI defensive code/prompt review.",
+  "repository": {
+    "url": "https://github.com/thanhhang542003/mcp-audit-x402",
+    "source": "github"
+  },
+  "version": "2.0.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp-audit-x402.thanhhang542003.workers.dev/mcp"
+    }
+  ]
+}
