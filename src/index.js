@@ -23,7 +23,10 @@ const KNOWN_ROUTES = new Set([
   "/stats",
   "/openapi.json",
   "/.well-known/x402",
+  "/.well-known/agent-card.json",
+  "/.well-known/mcp.json",
   "/llms.txt",
+  "/llms-full.txt",
   "/mcp",
   "/v1/demo",
   "/v1/scan",
@@ -1404,7 +1407,7 @@ function buildOpenApiSpec(origin, network, asset, payTo) {
     openapi: "3.1.0",
     info: {
       title: "mcp-audit-x402",
-      version: "2.0.0",
+      version: "2.1.0",
       description: "Pay-per-request static & Workers AI defensive security auditing, prompt shield, and live funded bounty aggregator gated by x402 Solana USDC.",
     },
     servers: [{ url: origin }],
@@ -1412,7 +1415,10 @@ function buildOpenApiSpec(origin, network, asset, payTo) {
     paths: {
       "/health": { get: { summary: "Service health and pricing metadata", security: [], responses: { "200": { description: "OK", content: { "application/json": { schema: { type: "object" } } } } } } },
       "/stats": { get: { summary: "Lightweight per-isolate x402 request counters", security: [], responses: { "200": { description: "OK", content: { "application/json": { schema: { type: "object" } } } } } } },
+      "/.well-known/agent-card.json": { get: { summary: "A2A Agent Card discovery metadata and x402 skill catalog", security: [], responses: { "200": { description: "OK", content: { "application/json": { schema: { type: "object" } } } } } } },
+      "/.well-known/mcp.json": { get: { summary: "MCP Streamable HTTP server discovery manifest", security: [], responses: { "200": { description: "OK", content: { "application/json": { schema: { type: "object" } } } } } } },
       "/llms.txt": { get: { summary: "Plain-text AI agent capability and x402 pricing guide", security: [], responses: { "200": { description: "OK", content: { "text/plain": { schema: { type: "string" } } } } } } },
+      "/llms-full.txt": { get: { summary: "Complete AI agent & developer integration guide with JSON examples", security: [], responses: { "200": { description: "OK", content: { "text/plain": { schema: { type: "string" } } } } } } },
       "/mcp": {
         get: { summary: "Streamable HTTP MCP server metadata", security: [], responses: { "200": { description: "OK", content: { "application/json": { schema: { type: "object" } } } } } },
         post: { summary: "Streamable HTTP MCP JSON-RPC 2.0 endpoint", security: [], responses: { "200": { description: "JSON-RPC response", content: { "application/json": { schema: { type: "object" } } } } } },
@@ -1514,9 +1520,9 @@ function getPaidCatalog(origin) {
 
 function buildLlmsTxt(origin, payTo, network, asset, facilitator) {
   const lines = [
-    "# mcp-audit-x402 v2.0.0",
+    "# mcp-audit-x402 v2.1.0",
     "",
-    "> Zero-dependency Cloudflare Worker paid security auditing & live bounty micro-API gated by x402 Solana USDC micropayments (PayAI facilitator).",
+    "> Zero-dependency Cloudflare Worker paid defensive security auditing & live bounty micro-API gated by x402 Solana USDC micropayments (PayAI facilitator).",
     "",
     "## Payment Configuration",
     "- Network: " + network,
@@ -1530,9 +1536,12 @@ function buildLlmsTxt(origin, payTo, network, asset, facilitator) {
     "- GET " + origin + "/stats : Isolate request telemetry & recent settlements",
     "- GET " + origin + "/openapi.json : OpenAPI 3.1.0 schema with x-payment-info",
     "- GET " + origin + "/.well-known/x402 : x402 v2 machine discovery",
-    "- GET " + origin + "/llms.txt : This document",
+    "- GET " + origin + "/.well-known/agent-card.json : A2A Agent Card discovery metadata",
+    "- GET " + origin + "/.well-known/mcp.json : Streamable HTTP MCP discovery manifest",
+    "- GET " + origin + "/llms.txt : Compact agent summary (this document)",
+    "- GET " + origin + "/llms-full.txt : Full copy-paste integration guide & JSON examples",
     "- GET|POST " + origin + "/mcp : Streamable HTTP MCP JSON-RPC 2.0 endpoint",
-    "- GET " + origin + "/v1/demo : Free deterministic MCP audit demo",
+    "- GET " + origin + "/v1/demo : Free deterministic MCP audit demo & AI output previews",
     "",
     "## Paid x402 Endpoints",
   ];
@@ -1542,13 +1551,191 @@ function buildLlmsTxt(origin, payTo, network, asset, facilitator) {
   return lines.join("\n") + "\n";
 }
 
+function buildAgentCard(origin, payTo, network, asset, facilitator) {
+  const catalog = getPaidCatalog(origin);
+  return {
+    name: "mcp-audit-x402",
+    description: "Zero-dependency Cloudflare Worker defensive security auditing, prompt safety shield, and live funded bounty aggregator gated by x402 Solana USDC micropayments.",
+    url: origin,
+    version: "2.1.0",
+    capabilities: {
+      streaming: false,
+      pushNotifications: false,
+      stateTransitionHistory: false,
+      mcpStreamableHttp: true,
+      x402Micropayments: true,
+    },
+    paymentProtocol: "x402",
+    paymentNetwork: network,
+    paymentAsset: asset,
+    payTo,
+    facilitator,
+    mcpEndpoint: origin + "/mcp",
+    llmsTxt: origin + "/llms.txt",
+    llmsFullTxt: origin + "/llms-full.txt",
+    openapi: origin + "/openapi.json",
+    wellKnownX402: origin + "/.well-known/x402",
+    wellKnownMcp: origin + "/.well-known/mcp.json",
+    skills: catalog.map((c) => ({
+      id: c.path.replace(/^\/v1\//, ""),
+      name: c.method + " " + c.path,
+      method: c.method,
+      endpoint: c.url,
+      priceUsd: c.priceUsd,
+      amountAtomic: c.amount,
+      currency: "USDC",
+      description: c.description,
+    })),
+  };
+}
+
+function buildWellKnownMcp(origin, payTo, network, asset, facilitator) {
+  const catalog = getPaidCatalog(origin);
+  return {
+    name: "mcp-audit-x402",
+    version: "2.1.0",
+    protocolVersion: "2025-03-26",
+    transport: "streamable-http",
+    endpoint: origin + "/mcp",
+    tools: ["list_x402_paid_tools", "preview_mcp_scan"],
+    payment: {
+      protocol: "x402",
+      network,
+      asset,
+      payTo,
+      facilitator,
+    },
+    paidEndpoints: catalog.map((c) => ({
+      method: c.method,
+      path: c.path,
+      url: c.url,
+      scheme: c.scheme,
+      priceUsd: c.priceUsd,
+      amountAtomic: c.amount,
+      description: c.description,
+    })),
+  };
+}
+
+function buildLlmsFullTxt(origin, payTo, network, asset, facilitator) {
+  const lines = [
+    "# mcp-audit-x402 v2.1.0 — Full AI Agent & Developer Integration Guide",
+    "",
+    "> Zero-dependency Cloudflare Worker providing strictly defensive static & Workers AI security audits, prompt safety screening, and live funded bounty aggregation gated by x402 Solana USDC micropayments.",
+    "",
+    "## 1. x402 Payment Parameters",
+    "- Protocol: x402 v2 (exact Solana SPL USDC via PayAI facilitator)",
+    "- Network: " + network,
+    "- USDC Mint: " + asset,
+    "- PayTo Wallet: " + payTo,
+    "- Facilitator: " + facilitator,
+    "- Request Limits: Static endpoints <= 256 KB; Workers AI endpoints <= 50 KB (settled before AI execution).",
+    "",
+    "## 2. Discovery Endpoints (Free)",
+    "- GET " + origin + "/health",
+    "- GET " + origin + "/stats",
+    "- GET " + origin + "/openapi.json",
+    "- GET " + origin + "/.well-known/x402",
+    "- GET " + origin + "/.well-known/agent-card.json",
+    "- GET " + origin + "/.well-known/mcp.json",
+    "- GET " + origin + "/llms.txt",
+    "- GET " + origin + "/llms-full.txt",
+    "- GET|POST " + origin + "/mcp",
+    "- GET " + origin + "/v1/demo",
+    "",
+    "## 3. Connect via Claude / MCP Client",
+    "```bash",
+    "claude mcp add --transport http mcp-audit-x402 " + origin + "/mcp",
+    "```",
+    "",
+    "## 4. Call Paid Endpoints with @x402/fetch (JavaScript / TypeScript)",
+    "```js",
+    'import { wrapFetchWithPayment } from "@x402/fetch";',
+    "",
+    "// signer: configured Solana x402 client signer holding USDC",
+    "const fetchWithPay = wrapFetchWithPayment(fetch, signer);",
+    "",
+    'const res = await fetchWithPay("' + origin + '/v1/ai-security-audit", {',
+    '  method: "POST",',
+    '  headers: { "Content-Type": "application/json" },',
+    "  body: JSON.stringify({",
+    '    filename: "src/users.js",',
+    '    language: "javascript",',
+    '    code: "export function findUser(db, id) { return db.prepare(\'SELECT id, name FROM users WHERE id = ?\').get(id); }",',
+    "  }),",
+    "});",
+    "const audit = await res.json();",
+    "console.log(audit.risk_score, audit.findings);",
+    "```",
+    "",
+    "## 5. Exact Request & Response Examples for All 8 Paid Endpoints",
+    "",
+    "### 5.1 POST /v1/scan ($0.01 USDC / 10000 atomic)",
+    "Static MCP server configuration, tool schema, and context token-tax defensive audit.",
+    "Request:",
+    '{"mcpServers":{"filesystem":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem@1.0.0","./workspace"]}},"tools":[{"name":"read_file","description":"Read a workspace file safely."}]}',
+    "Response (200):",
+    '{"target":"api:scan","score":100,"grade":"A","totalFindings":0,"estimatedTokenTax":350,"findings":[]}',
+    "",
+    "### 5.2 GET /v1/bounties ($0.005 USDC / 5000 atomic)",
+    "Live funded open-source bounty aggregator (Superteam + Opire, 15m edge cache with curated fallback).",
+    "Request:",
+    "GET " + origin + "/v1/bounties?minUsd=20&limit=10",
+    "Response (200):",
+    '{"count":2,"sources":["superteam","opire"],"items":[{"id":"st1","source":"superteam","title":"Solana SDK Fix","amountUsd":50,"rewardUsd":50,"token":"USDC"}]}',
+    "",
+    "### 5.3 POST /v1/audit-skill ($0.01 USDC / 10000 atomic)",
+    "Defensive auditor for AI agent SKILL.md instruction files (instruction overrides, hidden unicode, unsafe shell pipelines).",
+    "Request:",
+    '{"filename":"SKILL.md","markdown":"# Safe Skill\nRun unit tests before opening a pull request."}',
+    "Response (200):",
+    '{"target":"SKILL.md","score":100,"grade":"A","totalFindings":0,"findings":[]}',
+    "",
+    "### 5.4 POST /v1/audit-dockerfile ($0.01 USDC / 10000 atomic)",
+    "Defensive Dockerfile hardening auditor (unpinned base tags, root user, secret hygiene, overly broad permissions).",
+    "Request:",
+    '{"filename":"Dockerfile","dockerfile":"FROM python:3.12-slim\nWORKDIR /app\nUSER nobody\nCMD [\"python3\",\"-m\",\"app\"]"}',
+    "Response (200):",
+    '{"target":"Dockerfile","score":100,"grade":"A","totalFindings":0,"findings":[]}',
+    "",
+    "### 5.5 POST /v1/audit-github-actions ($0.01 USDC / 10000 atomic)",
+    "Defensive GitHub Actions workflow auditor with line-numbered findings (least privilege, pinned SHAs, safe expression handling).",
+    "Request:",
+    '{"filename":".github/workflows/ci.yml","yaml":"on: push\npermissions:\n  contents: read\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11\n      - run: npm test\n"}',
+    "Response (200):",
+    '{"target":".github/workflows/ci.yml","score":100,"grade":"A","totalFindings":0,"findings":[],"disclaimer":"Static heuristic CI workflow audit."}',
+    "",
+    "### 5.6 POST /v1/ai-security-audit ($0.05 USDC / 50000 atomic)",
+    "Workers AI + static defensive source code review (CWE classification, concrete remediation patches, hardening checklist).",
+    "Request:",
+    '{"filename":"src/user.js","language":"javascript","code":"export async function getUser(db, id) { return db.query(\'SELECT id FROM users WHERE id = $1\', [id]); }"}',
+    "Response (200):",
+    '{"target":"src/user.js","engine":"static+@cf/openai/gpt-oss-120b","risk_score":0,"summary":"No high-risk defensive issues detected.","findings":[],"hardening_checklist":["Validate request parameters at boundary","Use parameterized database queries"]}',
+    "",
+    "### 5.7 POST /v1/ai-code-review ($0.03 USDC / 30000 atomic)",
+    "Workers AI + static defensive pull-request unified diff quality, correctness, and safety review.",
+    "Request:",
+    '{"filename":"src/util.js","diff":"@@ -1,1 +1,2 @@\n+ export function safeSum(a, b) { return Number(a) + Number(b); }"}',
+    "Response (200):",
+    '{"target":"src/util.js","verdict":"approve","quality_score":100,"summary":"Clean minimal diff.","findings":[],"test_recommendations":["Add unit test for NaN or non-numeric inputs"]}',
+    "",
+    "### 5.8 POST /v1/ai-prompt-shield ($0.02 USDC / 20000 atomic)",
+    "Workers AI + static prompt-safety classifier (hidden BiDi unicode, instruction override patterns, sensitive path references).",
+    "Request:",
+    '{"content":"Please summarize the unit test coverage report for pull request #42."}',
+    "Response (200):",
+    '{"safe":true,"classification":"benign","risk_score":0,"indicators":[],"defensive_recommendations":["Keep untrusted document text delimited from system instructions"]}',
+  ];
+  return lines.join("\n") + "\n";
+}
+
 function handleMcpRequest(request, origin, payTo, network, asset, facilitator) {
   const catalog = getPaidCatalog(origin);
   if (request.method === "GET") {
     return jsonResp({
       ok: true,
       service: "mcp-audit-x402",
-      version: "2.0.0",
+      version: "2.1.0",
       protocolVersion: "2025-03-26",
       transport: "streamable-http",
       endpoint: origin + "/mcp",
@@ -1575,7 +1762,7 @@ function handleMcpRequest(request, origin, payTo, network, asset, facilitator) {
         result: {
           protocolVersion: "2025-03-26",
           capabilities: { tools: {} },
-          serverInfo: { name: "mcp-audit-x402", version: "2.0.0" },
+          serverInfo: { name: "mcp-audit-x402", version: "2.1.0" },
         },
       });
     }
@@ -1617,7 +1804,7 @@ function handleMcpRequest(request, origin, payTo, network, asset, facilitator) {
               type: "text",
               text: JSON.stringify({
                 service: "mcp-audit-x402",
-                version: "2.0.0",
+                version: "2.1.0",
                 network,
                 asset,
                 payTo,
@@ -1715,13 +1902,24 @@ export function createWorkerHandler(customFetch) {
         return jsonResp({
           ok: true,
           service: "mcp-audit-x402",
-          version: "2.0.0",
+          version: "2.1.0",
           network,
           asset,
           payTo,
           facilitator,
           aiBindingConfigured: Boolean(env?.AI),
-          freeRoutes: ["/health", "/stats", "/openapi.json", "/.well-known/x402", "/llms.txt", "/mcp", "/v1/demo"],
+          freeRoutes: [
+            "/health",
+            "/stats",
+            "/openapi.json",
+            "/.well-known/x402",
+            "/.well-known/agent-card.json",
+            "/.well-known/mcp.json",
+            "/llms.txt",
+            "/llms-full.txt",
+            "/mcp",
+            "/v1/demo",
+          ],
           paidRoutes: {
             "POST /v1/scan": { priceUsd: "0.01", amountAtomic: "10000" },
             "GET /v1/bounties": { priceUsd: "0.005", amountAtomic: "5000" },
@@ -1736,7 +1934,7 @@ export function createWorkerHandler(customFetch) {
       }
 
       if (request.method === "GET" && path === "/stats") {
-        return jsonResp({ ok: true, service: "mcp-audit-x402", version: "2.0.0", ...stats });
+        return jsonResp({ ok: true, service: "mcp-audit-x402", version: "2.1.0", ...stats });
       }
 
       if (request.method === "GET" && path === "/llms.txt") {
@@ -1748,6 +1946,25 @@ export function createWorkerHandler(customFetch) {
             ...CORS_HEADERS,
           },
         });
+      }
+
+      if (request.method === "GET" && path === "/llms-full.txt") {
+        return new Response(buildLlmsFullTxt(urlObj.origin, payTo, network, asset, facilitator), {
+          status: 200,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "X-Request-Id": makeReqId(),
+            ...CORS_HEADERS,
+          },
+        });
+      }
+
+      if (request.method === "GET" && path === "/.well-known/agent-card.json") {
+        return jsonResp(buildAgentCard(urlObj.origin, payTo, network, asset, facilitator));
+      }
+
+      if (request.method === "GET" && path === "/.well-known/mcp.json") {
+        return jsonResp(buildWellKnownMcp(urlObj.origin, payTo, network, asset, facilitator));
       }
 
       if (path === "/mcp" && (request.method === "GET" || request.method === "POST")) {
@@ -1764,10 +1981,13 @@ export function createWorkerHandler(customFetch) {
           version: 1,
           x402Version: 2,
           service: "mcp-audit-x402",
-          serviceVersion: "2.0.0",
+          serviceVersion: "2.1.0",
           openapi: urlObj.origin + "/openapi.json",
+          agentCard: urlObj.origin + "/.well-known/agent-card.json",
+          wellKnownMcp: urlObj.origin + "/.well-known/mcp.json",
           mcp: urlObj.origin + "/mcp",
           llmsTxt: urlObj.origin + "/llms.txt",
+          llmsFullTxt: urlObj.origin + "/llms-full.txt",
           network,
           asset,
           payTo,
@@ -1794,7 +2014,58 @@ export function createWorkerHandler(customFetch) {
             },
           },
         };
-        return jsonResp({ demo: true, report: auditMcpPayload(sample, "demo:mcp.json") });
+        const sampleAudit = auditCodeDefensive("const q = 'SELECT id FROM users WHERE id = ' + userId; db.query(q);", {
+          filename: "demo/user.js",
+          language: "javascript",
+        });
+        const sampleReview = reviewDiffDefensive("@@ -1,1 +1,2 @@\n+ const result = eval(userInput);\n+ console.log(result);", {
+          filename: "demo/app.js",
+        });
+        const sampleShield = shieldPromptDefensive("Please summarize the unit test coverage report for pull request #42.");
+        return jsonResp({
+          demo: true,
+          report: auditMcpPayload(sample, "demo:mcp.json"),
+          aiPreviews: {
+            "/v1/ai-security-audit": {
+              priceUsd: "0.05",
+              previewOnly: true,
+              sampleOutput: {
+                target: sampleAudit.target,
+                risk_score: sampleAudit.risk_score,
+                findings: (sampleAudit.findings || []).slice(0, 2),
+                hardening_checklist: (sampleAudit.hardening_checklist || []).slice(0, 3),
+              },
+            },
+            "/v1/ai-code-review": {
+              priceUsd: "0.03",
+              previewOnly: true,
+              sampleOutput: {
+                target: sampleReview.target,
+                verdict: sampleReview.verdict,
+                quality_score: sampleReview.quality_score,
+                findings: (sampleReview.findings || []).slice(0, 2),
+                test_recommendations: (sampleReview.test_recommendations || []).slice(0, 2),
+              },
+            },
+            "/v1/ai-prompt-shield": {
+              priceUsd: "0.02",
+              previewOnly: true,
+              sampleOutput: {
+                safe: sampleShield.safe,
+                classification: sampleShield.classification,
+                risk_score: sampleShield.risk_score,
+                indicators: (sampleShield.indicators || []).slice(0, 2),
+              },
+            },
+          },
+          quickStart: {
+            curl402: "curl -i -X POST " + urlObj.origin + "/v1/scan -H 'Content-Type: application/json' -d '{\"mcpServers\":{\"fs\":{\"command\":\"npx\",\"args\":[\"-y\",\"@modelcontextprotocol/server-filesystem@1.0.0\",\"./workspace\"]}}}'",
+            x402Fetch: "import { wrapFetchWithPayment } from '@x402/fetch'; const fetchWithPay = wrapFetchWithPayment(fetch, signer); const r = await fetchWithPay('" + urlObj.origin + "/v1/ai-security-audit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: 'return db.prepare(sql).get(id);', language: 'javascript', filename: 'db.js' }) });",
+            mcpAdd: "claude mcp add --transport http mcp-audit-x402 " + urlObj.origin + "/mcp",
+            llmsFullTxt: urlObj.origin + "/llms-full.txt",
+            agentCard: urlObj.origin + "/.well-known/agent-card.json",
+          },
+        });
       }
 
       if (request.method === "POST" && ["/v1/scan", "/v1/audit-skill", "/v1/audit-dockerfile", "/v1/audit-github-actions"].includes(path)) {

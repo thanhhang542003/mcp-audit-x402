@@ -46,7 +46,10 @@ test("GET /health, /stats, /openapi.json, /.well-known/x402, and /v1/demo return
   assert.equal(rHealth.status, 200);
   assert.ok(rHealth.headers.get("X-Request-Id"));
   const h = await rHealth.json();
-  assert.equal(h.version, "2.0.0");
+  assert.equal(h.version, "2.1.0");
+  assert.ok(h.freeRoutes.includes("/.well-known/agent-card.json"));
+  assert.ok(h.freeRoutes.includes("/.well-known/mcp.json"));
+  assert.ok(h.freeRoutes.includes("/llms-full.txt"));
   assert.equal(Object.keys(h.paidRoutes).length, 8);
   assert.ok(h.paidRoutes["POST /v1/audit-github-actions"]);
   assert.ok(h.paidRoutes["POST /v1/ai-security-audit"]);
@@ -55,7 +58,7 @@ test("GET /health, /stats, /openapi.json, /.well-known/x402, and /v1/demo return
   assert.equal(rOpen.status, 200);
   const oa = await rOpen.json();
   assert.equal(oa.openapi, "3.1.0");
-  assert.equal(oa.info.version, "2.0.0");
+  assert.equal(oa.info.version, "2.1.0");
   assert.equal(oa.paths["/v1/audit-github-actions"].post["x-payment-info"].price.mode, "fixed");
   assert.equal(oa.paths["/v1/audit-github-actions"].post["x-payment-info"].price.amount, "0.01");
   assert.equal(oa.paths["/v1/ai-security-audit"].post["x-payment-info"].price.amount, "0.05");
@@ -65,13 +68,21 @@ test("GET /health, /stats, /openapi.json, /.well-known/x402, and /v1/demo return
   const rWk = await worker.fetch(new Request("https://api.example/.well-known/x402"));
   const wk = await rWk.json();
   assert.equal(wk.version, 1);
-  assert.equal(wk.serviceVersion, "2.0.0");
+  assert.equal(wk.serviceVersion, "2.1.0");
   assert.equal(wk.resources.length, 8);
   assert.equal(typeof wk.resources[0], "string");
   assert.equal(wk.openapi, "https://api.example/openapi.json");
 
   const rDemo = await worker.fetch(new Request("https://api.example/v1/demo"));
   assert.equal(rDemo.status, 200);
+  const demoJson = await rDemo.json();
+  assert.equal(demoJson.demo, true);
+  assert.ok(demoJson.report && Array.isArray(demoJson.report.findings));
+  assert.ok(demoJson.aiPreviews["/v1/ai-security-audit"]?.sampleOutput);
+  assert.ok(demoJson.aiPreviews["/v1/ai-code-review"]?.sampleOutput);
+  assert.ok(demoJson.aiPreviews["/v1/ai-prompt-shield"]?.sampleOutput);
+  assert.ok(demoJson.quickStart?.x402Fetch.includes("@x402/fetch"));
+  assert.ok(demoJson.quickStart?.mcpAdd.includes("claude mcp add --transport http"));
 
   const st = await (await worker.fetch(new Request("https://api.example/stats"))).json();
   assert.equal(st.totalRequests, 5);
@@ -363,7 +374,7 @@ test("GET/POST /mcp & GET /llms.txt support MCP JSON-RPC 2.0 discovery & preview
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
   }));
   assert.equal(rInit.status, 200);
-  assert.equal((await rInit.json()).result.serverInfo.version, "2.0.0");
+  assert.equal((await rInit.json()).result.serverInfo.version, "2.1.0");
 
   const rNotif = await worker.fetch(new Request("https://api.example/mcp", {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -399,4 +410,58 @@ test("GET/POST /mcp & GET /llms.txt support MCP JSON-RPC 2.0 discovery & preview
   const prevData = JSON.parse((await rCallPrev.json()).result.content[0].text);
   assert.equal(prevData.previewOnly, true);
   assert.ok(prevData.findings.length <= 3);
+});
+
+
+test("GET /.well-known/agent-card.json, /.well-known/mcp.json, and /llms-full.txt expose v2.1.0 agent discovery", async () => {
+  const worker = createWorkerHandler(mockFacilitatorFetch());
+
+  const rCard = await worker.fetch(new Request("https://api.example/.well-known/agent-card.json"));
+  assert.equal(rCard.status, 200);
+  assert.ok(rCard.headers.get("X-Request-Id"));
+  const card = await rCard.json();
+  assert.equal(card.name, "mcp-audit-x402");
+  assert.equal(card.version, "2.1.0");
+  assert.equal(card.url, "https://api.example");
+  assert.equal(card.paymentProtocol, "x402");
+  assert.ok(card.paymentNetwork && card.payTo);
+  assert.equal(card.mcpEndpoint, "https://api.example/mcp");
+  assert.equal(card.llmsTxt, "https://api.example/llms.txt");
+  assert.equal(card.llmsFullTxt, "https://api.example/llms-full.txt");
+  assert.equal(card.capabilities.x402Micropayments, true);
+  assert.equal(card.skills.length, 8);
+  assert.ok(card.skills.some((s) => s.endpoint === "https://api.example/v1/ai-security-audit" && s.priceUsd === "0.05"));
+  assert.ok(card.skills.some((s) => s.endpoint === "https://api.example/v1/bounties" && s.priceUsd === "0.005"));
+
+  const rMcpWk = await worker.fetch(new Request("https://api.example/.well-known/mcp.json"));
+  assert.equal(rMcpWk.status, 200);
+  assert.ok(rMcpWk.headers.get("X-Request-Id"));
+  const mcpWk = await rMcpWk.json();
+  assert.equal(mcpWk.name, "mcp-audit-x402");
+  assert.equal(mcpWk.version, "2.1.0");
+  assert.equal(mcpWk.transport, "streamable-http");
+  assert.equal(mcpWk.endpoint, "https://api.example/mcp");
+  assert.deepEqual(mcpWk.tools, ["list_x402_paid_tools", "preview_mcp_scan"]);
+  assert.equal(mcpWk.paidEndpoints.length, 8);
+
+  const rFull = await worker.fetch(new Request("https://api.example/llms-full.txt"));
+  assert.equal(rFull.status, 200);
+  assert.ok((rFull.headers.get("Content-Type") || "").includes("text/plain"));
+  assert.equal(rFull.headers.get("Access-Control-Allow-Origin"), "*");
+  assert.ok(rFull.headers.get("X-Request-Id"));
+  const fullTxt = await rFull.text();
+  assert.ok(fullTxt.includes("@x402/fetch"));
+  assert.ok(fullTxt.includes("claude mcp add --transport http"));
+  for (const ep of [
+    "/v1/scan",
+    "/v1/bounties",
+    "/v1/audit-skill",
+    "/v1/audit-dockerfile",
+    "/v1/audit-github-actions",
+    "/v1/ai-security-audit",
+    "/v1/ai-code-review",
+    "/v1/ai-prompt-shield",
+  ]) {
+    assert.ok(fullTxt.includes(ep), `llms-full.txt missing ${ep}`);
+  }
 });

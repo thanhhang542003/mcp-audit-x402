@@ -6,7 +6,7 @@
     "url": "https://github.com/thanhhang542003/mcp-audit-x402",
     "source": "github"
   },
-  "version": "2.0.0",
+  "version": "2.1.0",
   "remotes": [
     {
       "type": "streamable-http",
