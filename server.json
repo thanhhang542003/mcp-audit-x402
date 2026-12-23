@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.thanhhang542003/mcp-audit-x402",
-  "description": "Dual-chain x402 (Base + Solana USDC) agent utility & defensive security micro-API: web-to-markdown, metadata/structured extraction, prompt-injection check, A2A card validator, GitHub repo intel, token risk, static/Workers AI audits, and live bounty feed.",
+  "description": "Dual-chain x402 (Base+Solana USDC) web, agent safety, repo intel, security audit & bounty MCP API.",
   "repository": {
     "url": "https://github.com/thanhhang542003/mcp-audit-x402",
     "source": "github"
