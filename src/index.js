@@ -2016,6 +2016,7 @@ function buildOpenApiSpec(origin, cfg) {
       description: "Dual-chain x402 (Base + Solana USDC) agent utilities: web-to-markdown, SEO/extraction, prompt-injection shield, A2A card validator, GitHub repo intel, token risk screening, defensive static/AI audits, and live bounties.",
       contact: {
         name: "ToanHangDev",
+        email: "242241863+thanhhang542003@users.noreply.github.com",
         url: "https://github.com/thanhhang542003/mcp-audit-x402",
       },
     },

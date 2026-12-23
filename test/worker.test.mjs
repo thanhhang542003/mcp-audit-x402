@@ -120,6 +120,7 @@ test("GET /health, /favicon.ico, /stats, /openapi.json, /.well-known/x402, and /
   assert.equal(oa.openapi, "3.1.0");
   assert.equal(oa.info.version, "3.0.0");
   assert.ok(oa.info.contact?.url?.includes("github.com"));
+  assert.equal(oa.info.contact?.email, "242241863+thanhhang542003@users.noreply.github.com");
   assert.equal(oa.paths["/v1/web/read"].post["x-payment-info"].price.amount, "0.002");
   assert.equal(oa.paths["/v1/web/read"].post["x-base-x402"].network, "eip155:8453");
   assert.equal(oa.paths["/v1/ai-security-audit"].post["x-payment-info"].price.amount, "0.03");
