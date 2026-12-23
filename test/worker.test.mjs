@@ -114,7 +114,9 @@ test("GET /health, /favicon.ico, /stats, /openapi.json, /.well-known/x402, and /
 
   const rFav = await worker.fetch(new Request("https://api.example/favicon.ico"));
   assert.equal(rFav.status, 200);
-  assert.ok((rFav.headers.get("Content-Type") || "").includes("image/svg+xml"));
+  assert.ok((rFav.headers.get("Content-Type") || "").includes("image/x-icon"));
+  const favBytes = new Uint8Array(await rFav.arrayBuffer());
+  assert.deepEqual(Array.from(favBytes.slice(0, 4)), [0, 0, 1, 0]);
 
   const oa = await (await worker.fetch(new Request("https://api.example/openapi.json"))).json();
   assert.equal(oa.openapi, "3.1.0");

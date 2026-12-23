@@ -26,6 +26,7 @@ const CORS_HEADERS = {
   "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE, X-Request-Id, Mcp-Session-Id",
 };
 
+const FAVICON_ICO_B64 = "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";
 const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
@@ -2326,7 +2327,20 @@ export function createWorkerHandler(customFetch) {
 
       const cfg = resolveCfg(env);
 
-      if (request.method === "GET" && path === "/favicon.ico") {
+      if ((request.method === "GET" || request.method === "HEAD") && path === "/favicon.ico") {
+        const icoBytes = Uint8Array.from(atob(FAVICON_ICO_B64), (c) => c.charCodeAt(0));
+        return new Response(request.method === "HEAD" ? null : icoBytes, {
+          status: 200,
+          headers: {
+            "Content-Type": "image/x-icon",
+            "Content-Length": String(icoBytes.byteLength),
+            "Cache-Control": "public, max-age=86400",
+            ...CORS_HEADERS,
+          },
+        });
+      }
+
+      if (request.method === "GET" && path === "/favicon.svg") {
         return new Response(FAVICON_SVG, {
           status: 200,
           headers: {
