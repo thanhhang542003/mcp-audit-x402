@@ -1,4 +1,4 @@
-const SERVICE_VERSION = "3.0.0";
+const SERVICE_VERSION = "3.1.0";
 
 const DEFAULT_CFG = {
   FACILITATOR_URL: "https://facilitator.payai.network",
@@ -2125,6 +2125,16 @@ function buildAgentCard(origin, cfg) {
   };
 }
 
+const MCP_TOOL_NAMES = [
+  "list_x402_paid_tools",
+  "get_x402_endpoint_spec",
+  "preview_mcp_scan",
+  "preview_skill_audit",
+  "preview_dockerfile_audit",
+  "preview_github_actions_audit",
+  "preview_prompt_injection_check",
+];
+
 function buildWellKnownMcp(origin, cfg) {
   const catalog = getPaidCatalog(origin);
   return {
@@ -2133,7 +2143,7 @@ function buildWellKnownMcp(origin, cfg) {
     protocolVersion: "2025-03-26",
     transport: "streamable-http",
     endpoint: origin + "/mcp",
-    tools: ["list_x402_paid_tools", "preview_mcp_scan"],
+    tools: MCP_TOOL_NAMES,
     payment: {
       protocol: "x402",
       network: cfg.BASE_NETWORK,
@@ -2192,11 +2202,27 @@ function buildLlmsFullTxt(origin, cfg) {
 
 function handleMcpRequest(request, origin, cfg) {
   const catalog = getPaidCatalog(origin);
+  const categoryFilter = (c, cat) => {
+    if (!cat || cat === "all") return true;
+    if (cat === "web") return c.path.startsWith("/v1/web/");
+    if (cat === "agent") return c.path.startsWith("/v1/agent/");
+    if (cat === "security") return ["/v1/scan", "/v1/audit-skill", "/v1/audit-dockerfile", "/v1/audit-github-actions"].includes(c.path);
+    if (cat === "crypto") return c.path.startsWith("/v1/crypto/");
+    if (cat === "bounties") return c.path === "/v1/bounties";
+    if (cat === "ai") return c.path.startsWith("/v1/ai-");
+    return true;
+  };
+  const readOnlyAnn = {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  };
   if (request.method === "GET") {
     return jsonResp({
       ok: true, service: "mcp-audit-x402", version: SERVICE_VERSION,
       protocolVersion: "2025-03-26", transport: "streamable-http",
-      endpoint: origin + "/mcp", tools: ["list_x402_paid_tools", "preview_mcp_scan"],
+      endpoint: origin + "/mcp", tools: MCP_TOOL_NAMES,
     });
   }
   return request.text().then((raw) => {
@@ -2222,13 +2248,104 @@ function handleMcpRequest(request, origin, cfg) {
           tools: [
             {
               name: "list_x402_paid_tools",
-              description: "Free discovery catalog of all 15 dual-chain (Base + Solana USDC) x402 paid endpoints from $0.001 to $0.03 USDC: /v1/web/meta ($0.001), /v1/agent/injection-check ($0.001), /v1/web/read ($0.002), /v1/agent/a2a-card-validate ($0.002), /v1/web/extract ($0.003), /v1/github/repo-intel ($0.003), /v1/crypto/token-risk ($0.003), /v1/bounties ($0.003), /v1/scan ($0.005), /v1/audit-* ($0.005), /v1/ai-prompt-shield ($0.01), /v1/ai-code-review ($0.02), /v1/ai-security-audit ($0.03 USDC).",
-              inputSchema: { type: "object", properties: {} },
+              title: "List x402 Paid Endpoints",
+              description: "Free discovery catalog of all 15 dual-chain (Base + Solana USDC) x402 paid API endpoints priced $0.001 to $0.03 USDC. Optionally filter by domain category.",
+              annotations: readOnlyAnn,
+              inputSchema: {
+                type: "object",
+                properties: {
+                  category: {
+                    type: "string",
+                    enum: ["all", "web", "agent", "security", "crypto", "bounties", "ai"],
+                    description: "Optional endpoint category filter (default: all).",
+                  },
+                },
+              },
+            },
+            {
+              name: "get_x402_endpoint_spec",
+              title: "Get x402 Endpoint Payment & OpenAPI Spec",
+              description: "Return exact Base (eip155:8453) and Solana USDC payment requirements, atomic amounts, payTo wallets, facilitator URL, and OpenAPI schema for one paid endpoint path.",
+              annotations: readOnlyAnn,
+              inputSchema: {
+                type: "object",
+                required: ["path"],
+                properties: {
+                  path: {
+                    type: "string",
+                    description: "Paid endpoint path, for example /v1/web/read or /v1/scan.",
+                  },
+                },
+              },
             },
             {
               name: "preview_mcp_scan",
-              description: "Free truncated MCP config static scan preview (max 3 findings). For full scans use /v1/scan ($0.005 USDC), /v1/ai-prompt-shield ($0.01), /v1/ai-code-review ($0.02), or /v1/ai-security-audit ($0.03 USDC).",
-              inputSchema: { type: "object", properties: { mcpServers: { type: "object" }, tools: { type: "array" } } },
+              title: "Preview MCP Config Security Scan",
+              description: "Free truncated static security and context token-tax preview for MCP configs (max 3 findings). Full audit: POST /v1/scan ($0.005 USDC).",
+              annotations: readOnlyAnn,
+              inputSchema: {
+                type: "object",
+                properties: {
+                  mcpServers: { type: "object", description: "Map of MCP server names to stdio/HTTP server configuration objects." },
+                  tools: { type: "array", description: "Optional array of MCP tool definitions to inspect for poisoning and token bloat." },
+                },
+              },
+            },
+            {
+              name: "preview_skill_audit",
+              title: "Preview SKILL.md / Agent Instruction Audit",
+              description: "Free truncated static security audit preview for SKILL.md and AI agent instruction markdown files (max 3 findings). Full audit: POST /v1/audit-skill ($0.005 USDC).",
+              annotations: readOnlyAnn,
+              inputSchema: {
+                type: "object",
+                required: ["markdown"],
+                properties: {
+                  markdown: { type: "string", description: "Markdown contents of SKILL.md or agent prompt instructions." },
+                  filename: { type: "string", description: "Optional logical filename label (default: SKILL.md)." },
+                },
+              },
+            },
+            {
+              name: "preview_dockerfile_audit",
+              title: "Preview Dockerfile Security Audit",
+              description: "Free truncated static security and container bloat audit preview for Dockerfiles (max 3 findings). Full audit: POST /v1/audit-dockerfile ($0.005 USDC).",
+              annotations: readOnlyAnn,
+              inputSchema: {
+                type: "object",
+                required: ["dockerfile"],
+                properties: {
+                  dockerfile: { type: "string", description: "Raw Dockerfile text to inspect for root users, unpinned tags, and secrets." },
+                  filename: { type: "string", description: "Optional logical filename label (default: Dockerfile)." },
+                },
+              },
+            },
+            {
+              name: "preview_github_actions_audit",
+              title: "Preview GitHub Actions Workflow Audit",
+              description: "Free truncated static supply-chain and expression-injection audit preview for GitHub Actions YAML workflows (max 3 findings). Full audit: POST /v1/audit-github-actions ($0.005 USDC).",
+              annotations: readOnlyAnn,
+              inputSchema: {
+                type: "object",
+                required: ["workflow"],
+                properties: {
+                  workflow: { type: "string", description: "Raw YAML contents of a .github/workflows/*.yml file." },
+                  filename: { type: "string", description: "Optional logical filename label (default: workflow.yml)." },
+                },
+              },
+            },
+            {
+              name: "preview_prompt_injection_check",
+              title: "Preview Prompt-Injection & BiDi Check",
+              description: "Free truncated edge screening for prompt injection, hidden HTML directives, BiDi unicode, and exfiltration beacons (max 3 indicators). Full check: POST /v1/agent/injection-check ($0.001 USDC) or /v1/ai-prompt-shield ($0.01 USDC).",
+              annotations: readOnlyAnn,
+              inputSchema: {
+                type: "object",
+                required: ["text"],
+                properties: {
+                  text: { type: "string", description: "Untrusted text, webpage markdown, or tool output to screen." },
+                  sourceType: { type: "string", description: "Optional source label such as web, email, or tool_output." },
+                },
+              },
             },
           ],
         },
@@ -2237,27 +2354,39 @@ function handleMcpRequest(request, origin, cfg) {
     if (method === "tools/call") {
       const name = String(msg?.params?.name || "");
       const args = msg?.params?.arguments && typeof msg.params.arguments === "object" ? msg.params.arguments : {};
+      const okJson = (obj) => jsonResp({ jsonrpc: "2.0", id: id ?? null, result: { content: [{ type: "text", text: JSON.stringify(obj, null, 2) }] } });
       if (name === "list_x402_paid_tools") {
-        return jsonResp({
-          jsonrpc: "2.0", id: id ?? null,
-          result: {
-            content: [{
-              type: "text",
-              text: JSON.stringify({
-                service: "mcp-audit-x402", version: SERVICE_VERSION,
-                networks: [
-                  { chain: "base", network: cfg.BASE_NETWORK, asset: cfg.BASE_USDC_ADDRESS, payTo: cfg.BASE_PAY_TO_WALLET },
-                  { chain: "solana", network: cfg.SOLANA_NETWORK, asset: cfg.USDC_MINT, payTo: cfg.PAY_TO_WALLET },
-                ],
-                facilitator: cfg.FACILITATOR_URL, paidRoutes: catalog,
-              }, null, 2),
-            }],
-          },
+        const cat = String(args.category || "all").toLowerCase();
+        const filtered = catalog.filter((c) => categoryFilter(c, cat));
+        return okJson({
+          service: "mcp-audit-x402", version: SERVICE_VERSION, category: cat,
+          networks: [
+            { chain: "base", network: cfg.BASE_NETWORK, asset: cfg.BASE_USDC_ADDRESS, payTo: cfg.BASE_PAY_TO_WALLET },
+            { chain: "solana", network: cfg.SOLANA_NETWORK, asset: cfg.USDC_MINT, payTo: cfg.PAY_TO_WALLET },
+          ],
+          facilitator: cfg.FACILITATOR_URL, totalMatching: filtered.length, paidRoutes: filtered,
+        });
+      }
+      if (name === "get_x402_endpoint_spec") {
+        const reqPath = String(args.path || "").trim();
+        const entry = catalog.find((c) => c.path === reqPath);
+        if (!entry) {
+          return jsonResp({ jsonrpc: "2.0", id: id ?? null, error: { code: -32602, message: "Unknown paid endpoint path: " + reqPath } }, 400);
+        }
+        const oa = buildOpenApiSpec(origin, cfg);
+        return okJson({
+          ...entry,
+          paymentNetworks: [
+            { chain: "base", network: cfg.BASE_NETWORK, asset: cfg.BASE_USDC_ADDRESS, payTo: cfg.BASE_PAY_TO_WALLET, amountAtomic: entry.amount, extra: { name: "USD Coin", version: "2" } },
+            { chain: "solana", network: cfg.SOLANA_NETWORK, asset: cfg.USDC_MINT, payTo: cfg.PAY_TO_WALLET, amountAtomic: entry.amount, extra: { feePayer: cfg.DEFAULT_FEE_PAYER } },
+          ],
+          facilitator: cfg.FACILITATOR_URL,
+          openApiOperation: oa.paths[entry.path] || null,
         });
       }
       if (name === "preview_mcp_scan") {
         const full = auditMcpPayload(args, "mcp:preview");
-        const preview = {
+        return okJson({
           ...full, previewOnly: true, previewTruncated: full.findings.length > 3, findings: full.findings.slice(0, 3),
           fullScanPriceUsd: "0.005 USDC",
           paidUpgradeUrls: {
@@ -2267,8 +2396,27 @@ function handleMcpRequest(request, origin, cfg) {
             aiCodeReview: origin + "/v1/ai-code-review ($0.02 USDC)",
             aiPromptShield: origin + "/v1/ai-prompt-shield ($0.01 USDC)",
           },
-        };
-        return jsonResp({ jsonrpc: "2.0", id: id ?? null, result: { content: [{ type: "text", text: JSON.stringify(preview, null, 2) }] } });
+        });
+      }
+      if (name === "preview_skill_audit") {
+        const full = auditSkillMarkdown(String(args.markdown || "").slice(0, 50000), String(args.filename || "SKILL.md"));
+        const allFindings = Array.isArray(full.findings) ? full.findings : [];
+        return okJson({ ...full, previewOnly: true, previewTruncated: allFindings.length > 3, findings: allFindings.slice(0, 3), fullAuditUrl: origin + "/v1/audit-skill ($0.005 USDC)" });
+      }
+      if (name === "preview_dockerfile_audit") {
+        const full = auditDockerfile(String(args.dockerfile || "").slice(0, 50000), String(args.filename || "Dockerfile"));
+        const allFindings = Array.isArray(full.findings) ? full.findings : [];
+        return okJson({ ...full, previewOnly: true, previewTruncated: allFindings.length > 3, findings: allFindings.slice(0, 3), fullAuditUrl: origin + "/v1/audit-dockerfile ($0.005 USDC)" });
+      }
+      if (name === "preview_github_actions_audit") {
+        const full = auditGithubActionsWorkflow(String(args.workflow || "").slice(0, 50000), String(args.filename || "workflow.yml"));
+        const allFindings = Array.isArray(full.findings) ? full.findings : [];
+        return okJson({ ...full, previewOnly: true, previewTruncated: allFindings.length > 3, findings: allFindings.slice(0, 3), fullAuditUrl: origin + "/v1/audit-github-actions ($0.005 USDC)" });
+      }
+      if (name === "preview_prompt_injection_check") {
+        const full = checkAgentInjection(String(args.text || "").slice(0, 50000), String(args.sourceType || "text"));
+        const allInd = Array.isArray(full.indicators) ? full.indicators : [];
+        return okJson({ ...full, previewOnly: true, previewTruncated: allInd.length > 3, indicators: allInd.slice(0, 3), fullCheckUrl: origin + "/v1/agent/injection-check ($0.001 USDC)", aiShieldUrl: origin + "/v1/ai-prompt-shield ($0.01 USDC)" });
       }
       return jsonResp({ jsonrpc: "2.0", id: id ?? null, error: { code: -32602, message: "Unknown tool: " + name } }, 400);
     }

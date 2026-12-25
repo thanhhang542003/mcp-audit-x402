@@ -1,6 +1,6 @@
 {
   "name": "mcp-audit-x402",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Zero-dependency Cloudflare Worker micro-API gated by dual-chain x402 USDC micropayments (Base eip155:8453 + Solana) via PayAI facilitator: web-to-markdown, SEO/extraction, agent safety, A2A validation, GitHub repo intel, token risk, defensive code audits, and Streamable HTTP MCP discovery.",
   "license": "MIT",
   "type": "module",
